@@ -96,7 +96,6 @@ code {
     height: var(--topbar-height);
     background: var(--blue);
     color: #FFFFFF;
-    border-bottom: 1px solid var(--blue-dark);
 }
 
 .brand {
@@ -107,7 +106,6 @@ code {
     width: var(--sidebar-width);
     padding: 0 20px;
     color: #FFFFFF;
-    border-right: 1px solid rgba(255, 255, 255, 0.3);
 }
 
 .brand-bars {
@@ -228,7 +226,7 @@ code {
 .nav {
     display: flex;
     flex-direction: column;
-    padding: 10px 0;
+    padding: 0;
 }
 
 .nav-item {
@@ -253,7 +251,6 @@ code {
 .nav-item.is-active {
     background: var(--blue-light);
     color: #FFFFFF;
-    font-weight: 600;
 }
 
 .sidebar-status {

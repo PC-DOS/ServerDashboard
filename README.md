@@ -30,7 +30,7 @@
 
 | 项目 | 要求 |
 | --- | --- |
-| 目标操作系统 | Windows Server 2025；Ubuntu 22.04 LTS / 24.04 LTS |
+| 目标操作系统 | Windows Server 2022；Ubuntu 22.04 LTS / 24.04 LTS |
 | 目标 CPU | Intel Xeon Gold 6240R、AMD EPYC 9654（代码不绑定具体型号，使用通用系统接口） |
 | 构建环境 | .NET SDK 8.0（建议 8.0.400 或更高）；可访问 NuGet.org |
 | 运行环境 | **无 .NET 运行时依赖**（自包含发布） |
@@ -303,14 +303,14 @@ Data/
 Windows（PowerShell 5.1+）：
 
 ```powershell
-cd Codebase
+cd ServerDashboard
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
 Linux：
 
 ```bash
-cd Codebase
+cd ServerDashboard
 ./build.sh
 ```
 
@@ -339,7 +339,7 @@ Release/
 ### 8.2 手动发布
 
 ```bash
-dotnet publish Codebase/ServerDashboard/ServerDashboard.csproj \
+dotnet publish ServerDashboard/ServerDashboard.csproj \
   -c Release -r linux-x64 --self-contained true \
   -p:PublishSingleFile=true -p:PublishTrimmed=true -p:TrimMode=partial \
   -p:EnableCompressionInSingleFile=true \
@@ -361,28 +361,28 @@ Windows 将 `-r linux-x64` 换成 `-r win-x64`，输出目录换成 `Release/Win
 ## 9. 项目结构
 
 ```text
-Codebase/
-  ServerDashboard/
-    Program.cs                    # 启动、Kestrel、中间件、DI
-    AppPaths.cs                   # 程序/数据目录定位与回退
-    Configuration/                # Config.cfg 模型、校验、周期重载
-    Metrics/                      # Windows/Linux CPU、内存、网络、GPU 采集
-    Disks/                        # 磁盘枚举、Windows 型号读取、Linux 挂载
-    Security/                     # 权限检查、限流、防注入
-    Services/                     # 命令执行
-    State/                        # 采样、内存历史、JSON 持久化、清理
-    Web/                          # API、DTO、图标、内嵌 Web 资源
-    WebAssets/                    # index.html / app.css / app.js
-    Assets/Icons/                 # 内嵌参考图标
-    Resources/DefaultCfg.json     # 内置默认配置
+ServerDashboard/                    # 代码仓库根目录
+  ServerDashboard/                  # .NET 项目
+    Program.cs                      # 启动、Kestrel、中间件、DI
+    AppPaths.cs                     # 程序/数据目录定位与回退
+    Configuration/                  # Config.cfg 模型、校验、周期重载
+    Metrics/                        # Windows/Linux CPU、内存、网络、GPU 采集
+    Disks/                          # 磁盘枚举、Windows 型号读取、Linux 挂载
+    Security/                       # 权限检查、限流、防注入
+    Services/                       # 命令执行
+    State/                          # 采样、内存历史、JSON 持久化、清理
+    Web/                            # API、DTO、图标、内嵌 Web 资源
+    WebAssets/                      # index.html / app.css / app.js
+    Assets/Icons/                   # 内嵌参考图标
+    Resources/DefaultCfg.json       # 内置默认配置
   Deploy/
-    Windows/                      # 启动、服务安装/卸载脚本
-    Linux/                        # 启动、systemd 安装/卸载脚本
+    Windows/                        # 启动、服务安装/卸载脚本
+    Linux/                          # 启动、systemd 安装/卸载脚本
   build.ps1 / build.sh
   README.md
-DefaultCfg.json                    # 默认配置参考
-Icons/                             # 提供的图标集
-Release/                           # 构建产物
+DefaultCfg.json                     # 默认配置参考
+Icons/                              # 提供的图标集
+Release/                            # 构建产物
 ```
 
 ## 10. HTTP API 摘要
