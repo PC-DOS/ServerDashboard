@@ -1,0 +1,167 @@
+using System.Reflection;
+
+namespace ServerDashboard.Web;
+
+/// <summary>
+/// 图标解析：优先读取程序目录 Icons 下的自定义文件，其次读取内嵌图标，最后回退到 settings.png。
+/// 只允许访问 Icons 子目录，防止通过图标接口读取任意文件。
+/// </summary>
+public sealed class IconProvider
+{
+    private const string ResourcePrefix = "ServerDashboard.Assets.Icons.";
+    private const string FallbackFileName = "settings.png";
+
+    private readonly string sIconsDirectory;
+    private readonly Dictionary<string, byte[]> dictEmbeddedIcons = new(StringComparer.OrdinalIgnoreCase);
+
+    public IconProvider(string sIconsDirectory)
+    {
+        this.sIconsDirectory = sIconsDirectory;
+        LoadEmbeddedIcons();
+    }
+
+    private void LoadEmbeddedIcons()
+    {
+        Assembly oAssembly = typeof(IconProvider).Assembly;
+        foreach (string sResourceName in oAssembly.GetManifestResourceNames())
+        {
+            if (!sResourceName.StartsWith(ResourcePrefix, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            string sFileName = sResourceName[ResourcePrefix.Length..];
+            if (!IsAllowedExtension(Path.GetExtension(sFileName)))
+            {
+                continue;
+            }
+
+            try
+            {
+                using Stream? oStream = oAssembly.GetManifestResourceStream(sResourceName);
+                if (oStream == null)
+                {
+                    continue;
+                }
+
+                using MemoryStream oMemory = new();
+                oStream.CopyTo(oMemory);
+                dictEmbeddedIcons[sFileName] = oMemory.ToArray();
+            }
+            catch
+            {
+                // 忽略损坏的内嵌资源。
+            }
+        }
+    }
+
+    public string GetIconUrl(string? sConfigPath)
+    {
+        string sPath = string.IsNullOrWhiteSpace(sConfigPath) ? FallbackFileName : sConfigPath.Trim();
+        return "/api/icon?path=" + Uri.EscapeDataString(sPath);
+    }
+
+    public bool TryGetIcon(string? sConfigPath, out byte[] arrBytes, out string sContentType, out string sResolvedName)
+    {
+        arrBytes = Array.Empty<byte>();
+        sContentType = "image/png";
+        sResolvedName = FallbackFileName;
+
+        if (TryReadDiskIcon(sConfigPath, out arrBytes, out sContentType, out sResolvedName))
+        {
+            return true;
+        }
+
+        string sFileName = Path.GetFileName((sConfigPath ?? string.Empty).Replace('\\', '/'));
+        if (!string.IsNullOrWhiteSpace(sFileName) &&
+            dictEmbeddedIcons.TryGetValue(sFileName, out byte[]? arrEmbedded))
+        {
+            arrBytes = arrEmbedded;
+            sContentType = GetContentType(sFileName);
+            sResolvedName = sFileName;
+            return true;
+        }
+
+        if (dictEmbeddedIcons.TryGetValue(FallbackFileName, out byte[]? arrFallback))
+        {
+            arrBytes = arrFallback;
+            sContentType = "image/png";
+            sResolvedName = FallbackFileName;
+            return true;
+        }
+
+        return false;
+    }
+
+    private bool TryReadDiskIcon(string? sConfigPath, out byte[] arrBytes, out string sContentType, out string sResolvedName)
+    {
+        arrBytes = Array.Empty<byte>();
+        sContentType = "image/png";
+        sResolvedName = string.Empty;
+
+        if (string.IsNullOrWhiteSpace(sConfigPath) || !Directory.Exists(sIconsDirectory))
+        {
+            return false;
+        }
+
+        string sRelative = sConfigPath.Trim().Replace('\\', '/').TrimStart('/');
+        if (sRelative.Contains("..", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (!sRelative.StartsWith("Icons/", StringComparison.OrdinalIgnoreCase))
+        {
+            sRelative = "Icons/" + sRelative;
+        }
+
+        string sFileName = Path.GetFileName(sRelative);
+        if (string.IsNullOrWhiteSpace(sFileName) || !IsAllowedExtension(Path.GetExtension(sFileName)))
+        {
+            return false;
+        }
+
+        try
+        {
+            string sCombined = Path.Combine(AppPaths.BaseDirectory, sRelative.Replace('/', Path.DirectorySeparatorChar));
+            string sFullPath = Path.GetFullPath(sCombined);
+            string sIconRoot = Path.GetFullPath(sIconsDirectory).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (!sFullPath.StartsWith(sIconRoot, StringComparison.OrdinalIgnoreCase) || !File.Exists(sFullPath))
+            {
+                return false;
+            }
+
+            FileAttributes oAttributes = File.GetAttributes(sFullPath);
+            if ((oAttributes & FileAttributes.ReparsePoint) != 0)
+            {
+                return false;
+            }
+
+            arrBytes = File.ReadAllBytes(sFullPath);
+            sContentType = GetContentType(sFileName);
+            sResolvedName = sFileName;
+            return arrBytes.Length > 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool IsAllowedExtension(string sExtension)
+    {
+        return sExtension.ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".gif" or ".webp" or ".ico";
+    }
+
+    private static string GetContentType(string sFileName)
+    {
+        return Path.GetExtension(sFileName).ToLowerInvariant() switch
+        {
+            ".jpg" or ".jpeg" => "image/jpeg",
+            ".gif" => "image/gif",
+            ".webp" => "image/webp",
+            ".ico" => "image/x-icon",
+            _ => "image/png"
+        };
+    }
+}

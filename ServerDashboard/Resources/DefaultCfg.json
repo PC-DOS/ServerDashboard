@@ -1,0 +1,44 @@
+{
+    "Port" : 5245,
+    "Title" : "运维看板",
+    "Icon" : "Icons/settings.png",
+    "Notification" : "",
+    "TrafficControl" : 2,
+    "MaintenanceTools" : [
+        {
+            "Name" : "Fail2Ban解封",
+            "Icon" : "Icons/lock.png",
+            "Widgets" : [
+                {
+                    "Type" : "TextBlock",
+                    "Text" : "请输入您的IP地址："
+                },
+                {
+                    "Type" : "TextBox",
+                    "Text" : "0.0.0.0",
+                    "ResultVar" : "sUserIP"
+                }
+            ],
+            "IsInjectionCheckBypassed" : 0,
+            "Commands" : [
+                "fail2ban-client unban {sUserIP}"
+            ],
+            "ResultPromptType" : "IsSuccess"
+        },
+        {
+            "Name" : "查看被Fail2Ban封禁的IP地址",
+            "Icon" : "Icons/lock.png",
+            "Widgets" : [
+                {
+                    "Type" : "TextBlock",
+                    "Text" : "请点击“确定”按钮，查看被Fail2Ban封禁的IP地址。"
+                }
+            ],
+            "IsInjectionCheckBypassed" : 0,
+            "Commands" : [
+                "fail2ban-client status"
+            ],
+            "ResultPromptType" : "RawResult"
+        }
+    ]
+}

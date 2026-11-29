@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <meta name="theme-color" content="#0070C0">
+    <title>运维看板</title>
+    <link rel="icon" id="favicon" href="/api/icon?path=Icons%2Fsettings.png" type="image/png">
+    <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div class="app">
+    <header class="topbar">
+        <a class="brand" href="#/home" aria-label="返回主页">
+            <span class="brand-bars" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="brand-title" id="brandTitle">运维看板</span>
+        </a>
+        <div class="topbar-main">
+            <h1 id="pageTitle">主页</h1>
+            <div class="topbar-meta">
+                <div class="clock">
+                    <strong id="clockTime">--:--:--</strong>
+                    <span id="clockDate">—</span>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <div class="app-body">
+        <aside class="sidebar">
+            <nav class="nav" aria-label="主导航">
+                <button class="nav-item is-active" data-page="home" type="button" title="主页">主页</button>
+                <button class="nav-item" data-page="disks" type="button" title="磁盘管理">磁盘管理</button>
+                <button class="nav-item" data-page="tools" type="button" title="运维工具">运维工具</button>
+            </nav>
+
+            <div class="sidebar-status">
+                <div class="conn-line" id="connPill"><span class="status-block" id="connDot"></span><span id="connText">正在连接</span></div>
+                <div class="side-row"><span>主机</span><strong id="sideHost">—</strong></div>
+                <div class="side-row"><span>权限</span><strong id="sidePrivilege">—</strong></div>
+                <div class="config-state" id="configState"><span id="configStateText">配置加载中</span></div>
+                <div class="side-build">SERVER DASHBOARD · PORT <span id="sidePort">5245</span></div>
+            </div>
+        </aside>
+
+        <div class="workspace">
+
+        <main class="content">
+            <!-- 主页 -->
+            <section class="page" id="page-home">
+                <div class="notice-banner" id="noticeBanner" hidden>
+                    <span class="notice-mark" aria-hidden="true">!</span>
+                    <div>
+                        <strong>运维通知</strong>
+                        <p id="noticeText"></p>
+                    </div>
+                </div>
+                <div class="notice-banner notice-warning" id="privilegeBanner" hidden>
+                    <span class="notice-mark" aria-hidden="true">!</span>
+                    <div>
+                        <strong>权限提示</strong>
+                        <p>当前进程未以管理员 / root 权限运行。监控功能可用，但 Linux 磁盘挂载等运维操作将被禁用。</p>
+                    </div>
+                </div>
+
+                <div class="host-strip">
+                    <div class="host-card">
+                        <span>主机名称</span>
+                        <strong id="hostName">—</strong>
+                        <small id="hostPid">PID —</small>
+                    </div>
+                    <div class="host-card">
+                        <span>操作系统</span>
+                        <strong id="hostOs">—</strong>
+                        <small id="hostArch">—</small>
+                    </div>
+                    <div class="host-card">
+                        <span>运行时间</span>
+                        <strong id="hostUptime">—</strong>
+                        <small id="hostStarted">启动于 —</small>
+                    </div>
+                    <div class="host-card">
+                        <span>进程权限</span>
+                        <strong id="hostPrivilege">—</strong>
+                        <small id="hostKernel">—</small>
+                    </div>
+                </div>
+
+                <div class="tile-grid">
+                    <article class="panel panel-accent-blue span-7" id="cpuPanel">
+                        <div class="panel-head">
+                            <div class="panel-heading">
+                                <span class="eyebrow">PROCESSOR</span>
+                                <h2>处理器</h2>
+                                <p class="panel-sub" id="cpuModel">正在读取处理器信息…</p>
+                            </div>
+                            <span class="chip" id="cpuCores">—</span>
+                        </div>
+                        <div class="panel-body">
+                            <div class="gauge-block">
+                                <svg class="gauge" viewBox="0 0 160 160" aria-hidden="true">
+                                    <circle class="gauge-track" cx="80" cy="80" r="64"></circle>
+                                    <circle class="gauge-value" id="cpuRing" cx="80" cy="80" r="64"></circle>
+                                </svg>
+                                <div class="gauge-center">
+                                    <span><strong id="cpuPct">0</strong><em>%</em></span>
+                                    <small>当前占用</small>
+                                </div>
+                            </div>
+                            <div class="stat-list">
+                                <div class="stat-row"><span>物理核心</span><strong id="cpuPhysical">—</strong></div>
+                                <div class="stat-row"><span>逻辑线程</span><strong id="cpuLogical">—</strong></div>
+                                <div class="stat-row"><span>基准频率</span><strong id="cpuFreq">—</strong></div>
+                                <div class="stat-row"><span>处理架构</span><strong id="cpuArch">—</strong></div>
+                            </div>
+                        </div>
+                        <div class="chart-meta"><span>占用率历史</span><span id="cpuRange">—</span></div>
+                        <div class="chart chart-cpu"><svg class="chart-svg" id="cpuChart" viewBox="0 0 600 150" preserveAspectRatio="none" aria-hidden="true"></svg></div>
+                    </article>
+
+                    <article class="panel panel-accent-teal span-5" id="memoryPanel">
+                        <div class="panel-head">
+                            <div class="panel-heading">
+                                <span class="eyebrow">MEMORY</span>
+                                <h2>内存</h2>
+                                <p class="panel-sub" id="memSub">正在读取内存信息…</p>
+                            </div>
+                            <span class="chip" id="memTotalChip">—</span>
+                        </div>
+                        <div class="panel-body">
+                            <div class="gauge-block gauge-small">
+                                <svg class="gauge" viewBox="0 0 160 160" aria-hidden="true">
+                                    <circle class="gauge-track" cx="80" cy="80" r="64"></circle>
+                                    <circle class="gauge-value" id="memRing" cx="80" cy="80" r="64"></circle>
+                                </svg>
+                                <div class="gauge-center">
+                                    <span><strong id="memPct">0</strong><em>%</em></span>
+                                    <small>已使用</small>
+                                </div>
+                            </div>
+                            <div class="stat-list">
+                                <div class="stat-row"><span>总容量</span><strong id="memTotal">—</strong></div>
+                                <div class="stat-row"><span>已使用</span><strong id="memUsed">—</strong></div>
+                                <div class="stat-row"><span>可用</span><strong id="memAvailable">—</strong></div>
+                                <div class="stat-row"><span>交换空间</span><strong id="memSwap">—</strong></div>
+                            </div>
+                        </div>
+                        <div class="chart-meta"><span>占用率历史</span><span id="memRange">—</span></div>
+                        <div class="chart chart-cpu"><svg class="chart-svg" id="memChart" viewBox="0 0 600 150" preserveAspectRatio="none" aria-hidden="true"></svg></div>
+                    </article>
+
+                    <article class="panel panel-accent-cyan span-12" id="networkPanel">
+                        <div class="panel-head">
+                            <div class="panel-heading">
+                                <span class="eyebrow">NETWORK</span>
+                                <h2>网络吞吐</h2>
+                                <p class="panel-sub">物理网卡接收 / 发送速率合计</p>
+                            </div>
+                            <div class="legend">
+                                <span><i class="legend-dot legend-rx"></i>接收</span>
+                                <span><i class="legend-dot legend-tx"></i>发送</span>
+                            </div>
+                        </div>
+                        <div class="network-stats">
+                            <div class="net-stat net-rx">
+                                <span class="net-arrow">↓</span>
+                                <div><small>实时接收速率</small><strong id="netRx">—</strong></div>
+                            </div>
+                            <div class="net-stat net-tx">
+                                <span class="net-arrow">↑</span>
+                                <div><small>实时发送速率</small><strong id="netTx">—</strong></div>
+                            </div>
+                            <div class="net-stat net-peak">
+                                <div><small>窗口峰值</small><strong id="netPeak">—</strong></div>
+                            </div>
+                        </div>
+                        <div class="chart chart-network"><svg class="chart-svg" id="netChart" viewBox="0 0 600 160" preserveAspectRatio="none" aria-hidden="true"></svg></div>
+                        <div class="chart-meta"><span>吞吐历史</span><span id="netRange">—</span></div>
+                    </article>
+                </div>
+
+                <div class="gpu-grid" id="gpuGrid"></div>
+            </section>
+
+            <!-- 磁盘管理 -->
+            <section class="page" id="page-disks" hidden>
+                <div class="page-head">
+                    <p class="page-lead">查看已挂载卷的容量与型号，并在 Linux 下挂载新设备。</p>
+                    <div class="page-actions">
+                        <span class="updated-at" id="diskUpdated">—</span>
+                        <button class="btn ghost" type="button" id="refreshDisks">刷新</button>
+                    </div>
+                </div>
+
+                <div class="summary-grid" id="diskSummary"></div>
+
+                <article class="panel panel-accent-blue">
+                    <div class="panel-head">
+                        <div class="panel-heading">
+                            <span class="eyebrow">MOUNTED VOLUMES</span>
+                            <h2>已挂载磁盘</h2>
+                            <p class="panel-sub" id="volumeSub">—</p>
+                        </div>
+                    </div>
+                    <div class="volume-grid" id="volumeGrid"></div>
+                </article>
+
+                <article class="panel panel-accent-cyan" id="unmountedPanel" hidden>
+                    <div class="panel-head">
+                        <div class="panel-heading">
+                            <span class="eyebrow">UNMOUNTED DEVICES</span>
+                            <h2>未挂载设备</h2>
+                            <p class="panel-sub">连接到本机但尚未挂载的块设备。默认挂载到 <code>/mnt/{设备节点}</code>。</p>
+                        </div>
+                        <span class="chip" id="unmountedCount">0 个设备</span>
+                    </div>
+                    <div class="table-wrap">
+                        <table class="data-table">
+                            <thead>
+                            <tr><th>设备</th><th>文件系统</th><th>容量</th><th>型号</th><th>类型</th><th class="align-right">操作</th></tr>
+                            </thead>
+                            <tbody id="unmountedList"></tbody>
+                        </table>
+                    </div>
+                    <p class="panel-footnote" id="unmountedNote"></p>
+                </article>
+            </section>
+
+            <!-- 运维工具 -->
+            <section class="page" id="page-tools" hidden>
+                <div class="page-head">
+                    <p class="page-lead">点击磁贴填写参数，由服务器端执行预定义指令。</p>
+                    <span class="chip" id="toolCount">0 个工具</span>
+                </div>
+                <div class="tool-grid" id="toolGrid"></div>
+                <div class="empty-state" id="toolEmpty" hidden>
+                    <span class="empty-glyph">▦</span>
+                    <h3>尚未配置运维工具</h3>
+                    <p>在 <code>Config.cfg</code> 的 <code>MaintenanceTools</code> 中添加工具后，配置重载或重启即可显示。</p>
+                </div>
+            </section>
+        </main>
+        </div>
+    </div>
+</div>
+
+<div class="toast-host" id="toastHost" aria-live="polite"></div>
+
+<!-- 运维工具弹窗 -->
+<div class="modal-layer" id="toolModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="toolTitle">
+        <div class="modal-head">
+            <div class="modal-head-icon"><img id="toolIcon" alt=""></div>
+            <div class="modal-heading">
+                <span class="eyebrow">MAINTENANCE TOOL</span>
+                <h3 id="toolTitle">—</h3>
+            </div>
+            <button class="icon-btn" type="button" id="toolClose" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body" id="toolWidgets"></div>
+        <div class="modal-foot">
+            <span class="modal-hint">指令将在服务器端执行</span>
+            <div class="modal-actions">
+                <button class="btn ghost" type="button" id="toolCancel">取消</button>
+                <button class="btn primary" type="button" id="toolSubmit">确定</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 执行结果弹窗 -->
+<div class="modal-layer" id="resultModal" hidden>
+    <div class="modal modal-result" role="dialog" aria-modal="true" aria-labelledby="resultTitle">
+        <div class="modal-head result-head" id="resultHead">
+            <span class="result-icon" id="resultIcon">✓</span>
+            <div class="modal-heading">
+                <span class="eyebrow">EXECUTION RESULT</span>
+                <h3 id="resultTitle">执行结果</h3>
+            </div>
+            <button class="icon-btn" type="button" id="resultCloseX" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body">
+            <p class="result-message" id="resultMessage"></p>
+            <pre class="result-output" id="resultOutput" hidden></pre>
+        </div>
+        <div class="modal-foot">
+            <span class="modal-hint" id="resultHint"></span>
+            <div class="modal-actions"><button class="btn primary" type="button" id="resultClose">关闭</button></div>
+        </div>
+    </div>
+</div>
+
+<!-- 高级挂载弹窗 -->
+<div class="modal-layer" id="mountModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="mountTitle">
+        <div class="modal-head">
+            <div class="modal-head-icon modal-head-icon-static">/mnt</div>
+            <div class="modal-heading">
+                <span class="eyebrow">ADVANCED MOUNT</span>
+                <h3 id="mountTitle">高级挂载</h3>
+            </div>
+            <button class="icon-btn" type="button" id="mountCloseX" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body">
+            <p class="modal-sub">设备：<code id="mountDevice">—</code></p>
+            <label class="field">
+                <span>挂载点</span>
+                <span class="input-prefix">
+                    <b>/mnt/</b>
+                    <input type="text" id="mountName" maxlength="64" autocomplete="off" spellcheck="false" placeholder="data1">
+                </span>
+            </label>
+            <p class="hint">挂载点必须位于 <code>/mnt/</code> 下，只允许字母、数字、点、下划线与短横线。</p>
+        </div>
+        <div class="modal-foot">
+            <span class="modal-hint">需要 root 权限</span>
+            <div class="modal-actions">
+                <button class="btn ghost" type="button" id="mountCancel">取消</button>
+                <button class="btn primary" type="button" id="mountSubmit">挂载</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>

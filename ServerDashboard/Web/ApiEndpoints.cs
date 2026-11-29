@@ -1,0 +1,431 @@
+using System.Globalization;
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
+using ServerDashboard.Configuration;
+using ServerDashboard.Disks;
+using ServerDashboard.Logging;
+using ServerDashboard.Metrics;
+using ServerDashboard.Security;
+using ServerDashboard.Services;
+using ServerDashboard.State;
+
+namespace ServerDashboard.Web;
+
+/// <summary>注册所有 HTTP 路由。</summary>
+public static class ApiEndpoints
+{
+    private const int MaxJsonBodyBytes = 32 * 1024;
+    private const int MaxStepOutputCharacters = 20 * 1024;
+
+    public static void Map(WebApplication oApp)
+    {
+        AppLogger oLogger = oApp.Services.GetRequiredService<AppLogger>();
+        ConfigService oConfigService = oApp.Services.GetRequiredService<ConfigService>();
+        DashboardState oState = oApp.Services.GetRequiredService<DashboardState>();
+        MetricsProvider oMetrics = oApp.Services.GetRequiredService<MetricsProvider>();
+        IconProvider oIcons = oApp.Services.GetRequiredService<IconProvider>();
+        WebAssets oWebAssets = oApp.Services.GetRequiredService<WebAssets>();
+        DiskService oDiskService = oApp.Services.GetRequiredService<DiskService>();
+        MountService oMountService = oApp.Services.GetRequiredService<MountService>();
+        CommandRunner oCommandRunner = oApp.Services.GetRequiredService<CommandRunner>();
+        RateLimiter oRateLimiter = oApp.Services.GetRequiredService<RateLimiter>();
+
+        MapAsset(oApp, oWebAssets, "/");
+        MapAsset(oApp, oWebAssets, "/index.html");
+        MapAsset(oApp, oWebAssets, "/app.css");
+        MapAsset(oApp, oWebAssets, "/app.js");
+
+        oApp.MapGet("/favicon.ico", async oContext =>
+        {
+            if (!oIcons.TryGetIcon(oConfigService.Current.Config.Icon, out byte[] arrBytes, out string sContentType, out _))
+            {
+                oContext.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+
+            oContext.Response.ContentType = sContentType;
+            oContext.Response.Headers.CacheControl = "public, max-age=600";
+            await oContext.Response.Body.WriteAsync(arrBytes, oContext.RequestAborted);
+        });
+
+        oApp.MapGet("/api/icon", async oContext =>
+        {
+            string? sPath = oContext.Request.Query["path"];
+            if (!oIcons.TryGetIcon(sPath, out byte[] arrBytes, out string sContentType, out _))
+            {
+                oContext.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+
+            oContext.Response.ContentType = sContentType;
+            oContext.Response.Headers.CacheControl = "public, max-age=600";
+            await oContext.Response.Body.WriteAsync(arrBytes, oContext.RequestAborted);
+        });
+
+        oApp.MapGet("/api/health", async oContext =>
+        {
+            HealthDto oDto = new()
+            {
+                Status = "ok",
+                Version = GetVersion(),
+                ServerTime = DateTimeOffset.Now,
+                UptimeSeconds = Math.Max(0, oMetrics.GetUptimeSeconds())
+            };
+
+            await WriteJsonAsync(oContext, oDto, DashboardJsonContext.Default.HealthDto);
+        });
+
+        oApp.MapGet("/api/overview", async oContext =>
+        {
+            try
+            {
+                ConfigSnapshot oConfigSnapshot = oConfigService.Current;
+                OverviewDto oDto = DtoFactory.BuildOverview(
+                    oState,
+                    oConfigSnapshot,
+                    oMetrics.GetHostInfo(),
+                    oMetrics,
+                    oIcons,
+                    oConfigSnapshot.Config.Port,
+                    oConfigService.ReloadIntervalSeconds);
+
+                await WriteJsonAsync(oContext, oDto, DashboardJsonContext.Default.OverviewDto);
+            }
+            catch (Exception oException)
+            {
+                oLogger.Error("生成概览数据失败", oException);
+                await WriteErrorAsync(oContext, StatusCodes.Status500InternalServerError, "生成概览数据失败", oException.Message);
+            }
+        });
+
+        oApp.MapGet("/api/tools", async oContext =>
+        {
+            ToolsDto oDto = DtoFactory.BuildTools(oConfigService.Current, oIcons);
+            await WriteJsonAsync(oContext, oDto, DashboardJsonContext.Default.ToolsDto);
+        });
+
+        oApp.MapPost("/api/tools/{index:int}/execute", async oContext =>
+        {
+            string sIp = GetClientIp(oContext);
+            if (oContext.Request.ContentLength is > MaxJsonBodyBytes)
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status413PayloadTooLarge, "请求内容过大");
+                return;
+            }
+
+            if (!TryGetRouteInt(oContext, "index", out int iToolIndex))
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, "工具索引无效");
+                return;
+            }
+
+            ConfigSnapshot oConfigSnapshot = oConfigService.Current;
+            if (iToolIndex < 0 || iToolIndex >= oConfigSnapshot.Config.MaintenanceTools.Count)
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status404NotFound, "未找到指定的运维工具");
+                return;
+            }
+
+            MaintenanceToolConfig oTool = oConfigSnapshot.Config.MaintenanceTools[iToolIndex];
+            if (oTool.Commands.Count == 0)
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, "该工具没有配置可执行指令");
+                return;
+            }
+
+            if (!oRateLimiter.TryAcquire(sIp, oConfigSnapshot.Config.TrafficControl))
+            {
+                oLogger.Warn($"IP {sIp} 触发流量控制，已拒绝工具“{oTool.Name}”的请求");
+                oContext.Response.Headers["Retry-After"] = "1";
+                await WriteErrorAsync(oContext, StatusCodes.Status429TooManyRequests, "请求过于频繁，请稍后重试");
+                return;
+            }
+
+            ExecuteRequest? oRequest;
+            try
+            {
+                oRequest = await JsonSerializer.DeserializeAsync(
+                    oContext.Request.Body,
+                    DashboardJsonContext.Default.ExecuteRequest,
+                    oContext.RequestAborted);
+            }
+            catch (JsonException oException)
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, "请求 JSON 无效", oException.Message);
+                return;
+            }
+
+            Dictionary<string, string> dictSubmitted = NormalizeVariables(oRequest?.Variables);
+            if (dictSubmitted.Count > 50)
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, "提交的变量数量过多");
+                return;
+            }
+
+            Dictionary<string, string> dictVariables = new(StringComparer.Ordinal);
+            foreach (WidgetConfig oWidget in oTool.Widgets)
+            {
+                if (!string.Equals(oWidget.Type, "TextBox", StringComparison.Ordinal) ||
+                    string.IsNullOrWhiteSpace(oWidget.ResultVar))
+                {
+                    continue;
+                }
+
+                string sName = oWidget.ResultVar;
+                string sValue = dictSubmitted.TryGetValue(sName, out string? sSubmitted)
+                    ? sSubmitted
+                    : oWidget.Text;
+
+                if (sValue.Length > 1024)
+                {
+                    await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, $"输入项“{sName}”过长");
+                    return;
+                }
+
+                if (!oTool.IsInjectionCheckBypassed && !InjectionGuard.TryValidate(sValue, out string sReason))
+                {
+                    oLogger.Warn($"IP {sIp} 对工具“{oTool.Name}”的输入未通过注入检查：{sReason}");
+                    await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, $"输入项“{sName}”未通过注入检查：{sReason}");
+                    return;
+                }
+
+                dictVariables[sName] = sValue;
+            }
+
+            List<string> lstCommands = new();
+            foreach (string sConfiguredCommand in oTool.Commands)
+            {
+                string sCommand = InjectionGuard.Substitute(sConfiguredCommand, dictVariables).Trim();
+                if (string.IsNullOrWhiteSpace(sCommand))
+                {
+                    continue;
+                }
+
+                if (sCommand.Length > 8000)
+                {
+                    await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, "替换变量后的指令过长");
+                    return;
+                }
+
+                lstCommands.Add(sCommand);
+            }
+
+            if (lstCommands.Count == 0)
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, "替换变量后没有可执行指令");
+                return;
+            }
+
+            ExecuteResponse oResponse = new()
+            {
+                PromptType = oTool.ResultPromptType
+            };
+
+            DateTimeOffset tsStart = DateTimeOffset.Now;
+            int iFailedIndex = -1;
+            using CancellationTokenSource oTotalTimeout = new(TimeSpan.FromMinutes(3));
+            foreach (string sCommand in lstCommands)
+            {
+                CommandResult oResult = await oCommandRunner.RunShellCommandAsync(sCommand, oTotalTimeout.Token);
+                oResponse.Steps.Add(new CommandStepDto
+                {
+                    Command = sCommand,
+                    ExitCode = oResult.ExitCode,
+                    Output = Truncate(oResult.Output, MaxStepOutputCharacters),
+                    TimedOut = oResult.TimedOut
+                });
+
+                if (!oResult.Success)
+                {
+                    iFailedIndex = oResponse.Steps.Count - 1;
+                    break;
+                }
+            }
+
+            TimeSpan tsElapsed = DateTimeOffset.Now - tsStart;
+            oResponse.Success = iFailedIndex < 0 && oResponse.Steps.All(o => o.ExitCode == 0 && !o.TimedOut);
+            oResponse.Message = oResponse.Success
+                ? $"全部指令执行成功（共 {oResponse.Steps.Count} 条，耗时 {tsElapsed.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)} 秒）"
+                : iFailedIndex >= 0
+                    ? $"第 {iFailedIndex + 1} 条指令执行失败（退出码 {oResponse.Steps[iFailedIndex].ExitCode}）"
+                    : "指令执行失败";
+
+            if (oResponse.Success)
+            {
+                oLogger.Info($"运维工具“{oTool.Name}”执行成功（IP {sIp}，{oResponse.Steps.Count} 条指令，{tsElapsed.TotalSeconds:0.0} 秒）");
+            }
+            else
+            {
+                oLogger.Warn($"运维工具“{oTool.Name}”执行失败（IP {sIp}）：{oResponse.Message}");
+            }
+
+            await WriteJsonAsync(oContext, oResponse, DashboardJsonContext.Default.ExecuteResponse);
+        });
+
+        oApp.MapGet("/api/disks", async oContext =>
+        {
+            try
+            {
+                DiskSnapshot oSnapshot = oDiskService.GetSnapshot();
+                await WriteJsonAsync(oContext, oSnapshot, DashboardJsonContext.Default.DiskSnapshot);
+            }
+            catch (Exception oException)
+            {
+                oLogger.Error("读取磁盘信息失败", oException);
+                await WriteErrorAsync(oContext, StatusCodes.Status500InternalServerError, "读取磁盘信息失败", oException.Message);
+            }
+        });
+
+        oApp.MapPost("/api/disks/mount", async oContext =>
+        {
+            string sIp = GetClientIp(oContext);
+            if (oContext.Request.ContentLength is > MaxJsonBodyBytes)
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status413PayloadTooLarge, "请求内容过大");
+                return;
+            }
+
+            ConfigSnapshot oConfigSnapshot = oConfigService.Current;
+            if (!oRateLimiter.TryAcquire(sIp, oConfigSnapshot.Config.TrafficControl))
+            {
+                oLogger.Warn($"IP {sIp} 触发流量控制，已拒绝挂载请求");
+                oContext.Response.Headers["Retry-After"] = "1";
+                await WriteErrorAsync(oContext, StatusCodes.Status429TooManyRequests, "请求过于频繁，请稍后重试");
+                return;
+            }
+
+            MountRequest? oRequest;
+            try
+            {
+                oRequest = await JsonSerializer.DeserializeAsync(
+                    oContext.Request.Body,
+                    DashboardJsonContext.Default.MountRequest,
+                    oContext.RequestAborted);
+            }
+            catch (JsonException oException)
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, "请求 JSON 无效", oException.Message);
+                return;
+            }
+
+            if (oRequest == null || string.IsNullOrWhiteSpace(oRequest.Device))
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, "缺少设备路径");
+                return;
+            }
+
+            MountOutcome oOutcome = await oMountService.MountAsync(oRequest.Device, oRequest.MountName, CancellationToken.None);
+            SimpleResultDto oDto = new()
+            {
+                Success = oOutcome.Success,
+                Message = oOutcome.Message,
+                Detail = oOutcome.Output,
+                MountPoint = oOutcome.MountPoint
+            };
+
+            await WriteJsonAsync(oContext, oDto, DashboardJsonContext.Default.SimpleResultDto);
+        });
+    }
+
+    private static void MapAsset(WebApplication oApp, WebAssets oWebAssets, string sPrimaryPath)
+    {
+        oApp.MapGet(sPrimaryPath, async oContext =>
+        {
+            string sRequestPath = oContext.Request.Path.Value ?? sPrimaryPath;
+            if (!oWebAssets.TryGet(sRequestPath, out byte[] arrBytes, out string sContentType, out string sETag))
+            {
+                oContext.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+
+            string? sIfNoneMatch = oContext.Request.Headers.IfNoneMatch;
+            if (!string.IsNullOrWhiteSpace(sIfNoneMatch) && sIfNoneMatch.Split(',').Any(s => s.Trim() == sETag))
+            {
+                oContext.Response.StatusCode = StatusCodes.Status304NotModified;
+                oContext.Response.Headers.ETag = sETag;
+                return;
+            }
+
+            oContext.Response.ContentType = sContentType;
+            oContext.Response.Headers.ETag = sETag;
+            oContext.Response.Headers.CacheControl = "no-cache";
+            oContext.Response.ContentLength = arrBytes.Length;
+            await oContext.Response.Body.WriteAsync(arrBytes, oContext.RequestAborted);
+        });
+    }
+
+    private static Dictionary<string, string> NormalizeVariables(Dictionary<string, string>? dictSubmitted)
+    {
+        Dictionary<string, string> dictResult = new(StringComparer.Ordinal);
+        if (dictSubmitted == null)
+        {
+            return dictResult;
+        }
+
+        foreach ((string sKey, string sValue) in dictSubmitted)
+        {
+            if (string.IsNullOrWhiteSpace(sKey) || sKey.Length > 64 || sValue.Length > 1024)
+            {
+                continue;
+            }
+
+            dictResult[sKey] = sValue;
+        }
+
+        return dictResult;
+    }
+
+    private static bool TryGetRouteInt(HttpContext oContext, string sKey, out int iValue)
+    {
+        iValue = 0;
+        return oContext.Request.RouteValues.TryGetValue(sKey, out object? oRaw) &&
+               int.TryParse(Convert.ToString(oRaw, CultureInfo.InvariantCulture), NumberStyles.Integer, CultureInfo.InvariantCulture, out iValue);
+    }
+
+    private static string GetClientIp(HttpContext oContext)
+    {
+        IPAddress? oAddress = oContext.Connection.RemoteIpAddress;
+        if (oAddress == null)
+        {
+            return "unknown";
+        }
+
+        if (oAddress.IsIPv4MappedToIPv6)
+        {
+            oAddress = oAddress.MapToIPv4();
+        }
+
+        return oAddress.ToString();
+    }
+
+    private static string Truncate(string sValue, int iMaxLength)
+    {
+        if (sValue.Length <= iMaxLength)
+        {
+            return sValue;
+        }
+
+        return sValue[..iMaxLength] + Environment.NewLine + "[输出过长，已截断]";
+    }
+
+    private static string GetVersion()
+    {
+        return typeof(ApiEndpoints).Assembly.GetName().Version?.ToString(3) ?? "1.0.0";
+    }
+
+    private static async Task WriteJsonAsync<T>(HttpContext oContext, T oValue, JsonTypeInfo<T> oTypeInfo, int iStatusCode = 200)
+    {
+        oContext.Response.StatusCode = iStatusCode;
+        oContext.Response.ContentType = "application/json; charset=utf-8";
+        oContext.Response.Headers.CacheControl = "no-store";
+        await JsonSerializer.SerializeAsync(oContext.Response.Body, oValue, oTypeInfo, oContext.RequestAborted);
+    }
+
+    private static Task WriteErrorAsync(HttpContext oContext, int iStatusCode, string sError, string? sDetail = null)
+    {
+        ErrorDto oDto = new() { Error = sError, Detail = sDetail };
+        return WriteJsonAsync(oContext, oDto, DashboardJsonContext.Default.ErrorDto, iStatusCode);
+    }
+}

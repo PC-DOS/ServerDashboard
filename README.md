@@ -1,0 +1,434 @@
+# Server Dashboard 服务器监控与运维面板
+
+一个面向 Windows Server 与 Ubuntu Server 的轻量级 Web 管理面板。后端使用 C# / ASP.NET Core（.NET 8），前端为无外部依赖的原生 HTML / CSS / JavaScript，采用硬朗的 Windows 8 / Windows 10 Metro 磁贴风格：纯色块、方角控件、无渐变、无阴影、无模糊效果；顶栏与左侧导航统一使用 `#0070C0` 蓝色，当前导航项使用 `#00B0F0` 高亮。
+
+发布产物为**单一自包含可执行文件**（Windows / Linux 各一个），并附带启动脚本与系统服务安装脚本。运行时不需要安装 .NET，不需要数据库，也不需要 Node.js 或任何前端 CDN。
+
+## 1. 功能概览
+
+- **主页**
+  - 顶部展示 `Notification` 运维通知；未配置则不显示。
+  - CPU 型号、物理核心数、逻辑线程数、基准频率；实时占用率圆环与历史折线图。
+  - 内存总容量、已用/可用容量、交换空间；实时占用率圆环与历史折线图。
+  - 每个 GPU 一个独立面板：型号、显存、驱动、总线位置；GPU 利用率与显存占用率双圆环，以及历史折线图。
+  - 网络实时接收/发送速率、窗口峰值与双线历史折线图。
+- **磁盘管理**
+  - 列出 Windows 驱动器或 Linux 挂载点，展示卷标、文件系统、型号、设备名、容量与使用率。
+  - Linux 下额外列出已连接但未挂载的块设备，支持“挂载”到 `/mnt/{设备节点}`，以及“高级”自定义 `/mnt/` 下的挂载点。
+- **运维工具**
+  - Metro 动态磁贴网格展示 `MaintenanceTools` 中定义的工具。
+  - 点击磁贴弹出参数窗口，执行预定义命令序列，并按 `ResultPromptType` 展示结果。
+- **配置与数据**
+  - 启动时读取 `Config.cfg`，运行期间每 5 分钟自动重载（端口除外）。
+  - 历史采样与运行日志以 JSON 写入 `Data` 目录；每周清理过期记录。
+- **安全**
+  - 启动时检查管理员 / root 权限。
+  - 基于 IP 的每秒命令提交限流。
+  - 运维工具输入防注入检查；可对单个工具显式跳过。
+
+## 2. 目标环境与依赖
+
+| 项目 | 要求 |
+| --- | --- |
+| 目标操作系统 | Windows Server 2025；Ubuntu 22.04 LTS / 24.04 LTS |
+| 目标 CPU | Intel Xeon Gold 6240R、AMD EPYC 9654（代码不绑定具体型号，使用通用系统接口） |
+| 构建环境 | .NET SDK 8.0（建议 8.0.400 或更高）；可访问 NuGet.org |
+| 运行环境 | **无 .NET 运行时依赖**（自包含发布） |
+| Linux 运行库 | glibc 2.31+（Ubuntu 22.04/24.04 均满足） |
+| 磁盘管理依赖 | util-linux（提供 `lsblk`、`mount`，Ubuntu 默认安装） |
+| GPU 可选依赖 | NVIDIA 驱动自带的 `nvidia-smi`；Linux AMD 使用内核 amdgpu sysfs；`lspci`（pciutils）可选，用于完善 GPU 名称 |
+| 浏览器 | 支持 ES2020、CSS Grid 的现代浏览器（Edge / Chrome / Firefox） |
+| 数据库 | 无 |
+
+### 安装运行依赖
+
+- **Windows**：自包含发布，无需安装 .NET 运行时。`StartDashboard.bat --install-deps` 会执行环境检查（本产物没有必须下载的运行库）。NVIDIA GPU 监控需要安装 NVIDIA 官方驱动。
+- **Ubuntu**：
+
+  ```bash
+  sudo ./start-dashboard.sh --install-deps
+  ```
+
+  该命令会通过 apt（或 dnf/yum）安装 `util-linux` 与 `pciutils`，并提示 NVIDIA / AMD 驱动为可选项。程序本体仍为自包含单文件，不需要安装 .NET。
+
+## 3. 快速开始
+
+### 3.1 Windows
+
+1. 解压 `Release/Windows` 到任意目录（建议 `C:\Program Files\ServerDashboard` 或独立数据盘）。
+2. 双击 `StartDashboard.bat`，或在命令行运行：
+
+   ```bat
+   StartDashboard.bat
+   ```
+
+3. 浏览器打开 `http://<服务器IP>:5245/`（端口以 `Config.cfg` 为准）。
+4. 如需开机自启，以管理员身份运行 `Install-Service.bat`。
+
+### 3.2 Ubuntu
+
+```bash
+# 建议放在无空格路径
+sudo mkdir -p /opt/server-dashboard
+sudo cp -r Release/Linux/* /opt/server-dashboard/
+cd /opt/server-dashboard
+
+# 解压/复制后赋予执行权限
+sudo chmod +x ServerDashboard start-dashboard.sh install-service.sh uninstall-service.sh
+
+# 前台运行（可先做环境检查）
+sudo ./start-dashboard.sh --check
+sudo ./start-dashboard.sh
+```
+
+浏览器打开 `http://<服务器IP>:5245/`。
+
+### 3.3 防火墙
+
+- Windows：`Install-Service.bat` 会自动尝试添加入站 TCP 规则；也可手动：
+
+  ```bat
+  netsh advfirewall firewall add rule name="Server Dashboard" dir=in action=allow protocol=TCP localport=5245
+  ```
+
+- Ubuntu：
+
+  ```bash
+  sudo ufw allow 5245/tcp
+  ```
+
+## 4. 注册为系统服务
+
+### 4.1 Windows
+
+以管理员身份运行：
+
+```bat
+Install-Service.bat
+```
+
+脚本会：
+
+- 创建（或更新）名为 `ServerDashboard` 的自动启动服务；
+- 配置失败自动重启策略；
+- 尝试添加防火墙入站规则；
+- 启动服务并查询状态。
+
+管理命令：
+
+```bat
+sc.exe query ServerDashboard
+sc.exe stop ServerDashboard
+sc.exe start ServerDashboard
+```
+
+卸载：
+
+```bat
+Uninstall-Service.bat
+```
+
+服务以 `LocalSystem` 身份运行，日志与数据位于程序目录的 `Data` 子目录。若程序放在 `C:\Program Files` 下，LocalSystem 具有写权限。
+
+> 注意：Windows 服务启动时工作目录不是程序目录。程序已显式使用可执行文件所在目录定位 `Config.cfg`、`Icons` 与 `Data`。
+
+### 4.2 Ubuntu（systemd）
+
+```bash
+cd /opt/server-dashboard
+sudo ./install-service.sh
+```
+
+脚本写入 `/etc/systemd/system/server-dashboard.service`，以 root 身份运行（磁盘挂载需要 root），并执行 `systemctl enable --now`。
+
+常用命令：
+
+```bash
+systemctl status server-dashboard
+journalctl -u server-dashboard -f
+systemctl restart server-dashboard
+```
+
+卸载：
+
+```bash
+sudo ./uninstall-service.sh
+```
+
+> 服务以 root 运行是 Linux 磁盘挂载功能的要求。若只做只读监控，可自行将 `User=root` 改为低权限用户，但挂载按钮将不可用。
+
+## 5. 配置文件 `Config.cfg`
+
+`Config.cfg` 位于可执行文件同目录，内容为 JSON（文件名沿用 `.cfg` 后缀）。程序启动时若文件不存在，会自动写入内置默认配置。
+
+完整示例：
+
+```json
+{
+    "Port": 5245,
+    "Title": "运维看板",
+    "Icon": "Icons/settings.png",
+    "Notification": "",
+    "TrafficControl": 2,
+    "MaintenanceTools": [
+        {
+            "Name": "Fail2Ban解封",
+            "Icon": "Icons/lock.png",
+            "Widgets": [
+                { "Type": "TextBlock", "Text": "请输入您的IP地址" },
+                { "Type": "TextBox", "Text": "0.0.0.0", "ResultVar": "sUserIP" }
+            ],
+            "IsInjectionCheckBypassed": 0,
+            "Commands": [ "fail2ban-client unban {sUserIP}" ],
+            "ResultPromptType": "IsSuccess"
+        }
+    ]
+}
+```
+
+### 5.1 字段
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `Port` | int | 监听端口，1–65535。仅在启动时生效；运行中修改并重载会被忽略，需重启。 |
+| `Title` | string | 网页顶部与浏览器标题栏标题。为空时回退为“运维看板”。 |
+| `Icon` | string | 浏览器图标路径，例如 `Icons/settings.png`。为空、非法或文件不存在时使用内置 `settings.png`。 |
+| `Notification` | string | 主页顶部运维通知。为空或未定义时不显示。 |
+| `TrafficControl` | int | 单个 IP 每秒最多可提交的命令数量；`<= 0` 表示不限制。 |
+| `MaintenanceTools` | array | 运维工具数组，见下。 |
+
+### 5.2 运维工具
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `Name` | string | 磁贴与弹窗标题。 |
+| `Icon` | string | 磁贴图标路径。 |
+| `Widgets` | array | 弹窗控件，从上到下排列；底部固定为“取消 / 确定”。 |
+| `IsInjectionCheckBypassed` | bool/int | `1`、`true` 表示跳过输入注入检查。默认 `0`。 |
+| `Commands` | string[] | 点击“确定”后依次执行的服务器命令；失败即停止后续命令。 |
+| `ResultPromptType` | string | `IsSuccess`：仅提示成功/失败；`RawResult`：展示原始输出；`None`：不弹窗。 |
+
+`Widgets` 元素：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `Type` | string | `TextBlock`（说明文本）或 `TextBox`（输入框）。 |
+| `Text` | string | `TextBlock` 的显示内容；`TextBox` 的默认值。 |
+| `ResultVar` | string | 仅 `TextBox` 使用，作为命令占位符变量名。 |
+
+命令中的 `{变量名}` 会被对应 `TextBox` 的值替换。例如 `sUserIP` 为 `1.2.3.4` 时：
+
+```text
+fail2ban-client unban {sUserIP}
+```
+
+替换为：
+
+```text
+fail2ban-client unban 1.2.3.4
+```
+
+### 5.3 自定义图标
+
+- 默认配置引用 `Icons/lock.png`、`Icons/settings.png` 等参考图标；这些图标已内嵌在可执行文件中，因此单文件发布也能正常显示。
+- 若希望使用自己的图标，在可执行文件同目录创建 `Icons` 文件夹，放入 PNG/JPG/GIF/WebP/ICO 文件，并在 `Config.cfg` 的 `Icon` 字段填写相对路径（例如 `Icons/MyIcon.png`）。
+- 磁盘上的同名文件优先于内嵌图标；文件不存在或路径非法时自动回退到 `settings.png`。
+- 图标接口只允许访问 `Icons` 目录，禁止 `..` 路径穿越和符号链接。
+
+### 5.4 重载行为
+
+- 默认每 **300 秒**重新读取一次 `Config.cfg`。
+- 内容未变化时不会递增配置版本，也不会触发前端刷新。
+- 解析失败时记录错误日志并继续使用上一份有效配置。
+- `Port` 变更需重启程序。
+- 测试时可使用环境变量临时缩短间隔（2–3600 秒）：
+
+  ```bash
+  SERVERDASHBOARD_CONFIG_RELOAD_SECONDS=3 ./ServerDashboard
+  ```
+
+  该变量主要供开发/验证使用，生产环境建议保持默认 300 秒。
+
+## 6. 安全说明
+
+1. **权限检查**
+   - Windows：检测当前进程是否属于 Administrators 组。
+   - Linux：检测 `geteuid()` 是否为 0。
+   - 权限不足时程序仍可启动以提供监控，但主页会显示权限提示，Linux 挂载接口会拒绝执行。
+
+2. **流量控制**
+   - `TrafficControl` 使用滑动 1 秒窗口，按客户端 IP 限制工具执行与挂载请求。
+   - 超限返回 HTTP 429，并带 `Retry-After: 1`。
+
+3. **防注入**
+   - 未跳过检查时，所有 `TextBox` 值会拒绝控制字符、换行及常见 Shell 元字符：
+     `; & | $ \` < > " ' ( ) { } [ ] * ? ! ~ # % ^ \` 等。
+   - 服务端校验为准，前端不做安全假设。
+   - 命令通过 `cmd.exe`（Windows）或 `/bin/sh`（Linux）执行。`IsInjectionCheckBypassed=1` 会绕过检查，请只在完全可信的输入场景使用。
+
+4. **访问控制**
+   - 本程序**没有内置登录/鉴权**，设计为部署在受控内网或 VPN 后。
+   - 暴露到公网前，请使用防火墙白名单、VPN，或在前面加带认证的反向代理。
+   - 运维工具可以执行配置文件中的任意命令；请严格控制 `Config.cfg` 的写权限。
+
+5. **其他**
+   - 图标接口只能读取程序目录 `Icons` 下的图片文件，禁止路径穿越与符号链接。
+   - 请求体限制 32–64 KB；命令输出截断、命令超时（单条 60 秒、总计 3 分钟）。
+   - 页面启用 CSP、`X-Frame-Options: DENY`、`nosniff` 等响应头。
+   - 服务以 root / LocalSystem 运行，这是挂载与系统命令执行所需；请相应收紧服务器访问。
+
+## 7. 数据与日志
+
+程序目录（或回退的系统数据目录）下自动创建：
+
+```text
+Data/
+  History/
+    2026-11-30.json      # { "Samples": [ ... ] }，每 30 秒追加
+  Logs/
+    2026-11-30.json      # { "Entries": [ ... ] }，运行与错误日志
+```
+
+- 历史文件记录 CPU/内存占用率、网络速率与各 GPU 的利用率/显存占用率。
+- 内存中保留最近 10 分钟（300 个采样点，2 秒一次）用于图表；启动时会从历史文件预填最近数据。
+- 日志每 3 秒批量落盘；Error 级别立即落盘。
+- 启动时及此后每 7 天清理一次超过 30 天的历史/日志文件。
+- 若程序目录不可写，Windows 回退到 `%ProgramData%\ServerDashboard\Data`，Linux 回退到 `/var/lib/server-dashboard`；仍不可写时使用临时目录。启动日志会打印实际数据目录。
+- 不依赖数据库。
+
+## 8. 构建
+
+### 8.1 一键构建
+
+Windows（PowerShell 5.1+）：
+
+```powershell
+cd Codebase
+powershell -ExecutionPolicy Bypass -File .\build.ps1
+```
+
+Linux：
+
+```bash
+cd Codebase
+./build.sh
+```
+
+构建脚本会发布 `win-x64` 与 `linux-x64` 两个自包含单文件版本，并把 `Config.cfg`、README 与部署脚本复制到：
+
+```text
+Release/
+  Windows/
+    ServerDashboard.exe
+    Config.cfg
+    README.md
+    StartDashboard.bat
+    Check-Environment.bat
+    Install-Service.bat
+    Uninstall-Service.bat
+  Linux/
+    ServerDashboard
+    Config.cfg
+    README.md
+    start-dashboard.sh
+    install-service.sh
+    uninstall-service.sh
+  BUILD-INFO.txt
+```
+
+### 8.2 手动发布
+
+```bash
+dotnet publish Codebase/ServerDashboard/ServerDashboard.csproj \
+  -c Release -r linux-x64 --self-contained true \
+  -p:PublishSingleFile=true -p:PublishTrimmed=true -p:TrimMode=partial \
+  -p:EnableCompressionInSingleFile=true \
+  -p:IncludeNativeLibrariesForSelfExtract=true \
+  -o Release/Linux
+```
+
+Windows 将 `-r linux-x64` 换成 `-r win-x64`，输出目录换成 `Release/Windows`。
+
+### 8.3 构建说明
+
+- 目标框架：`net8.0`，ASP.NET Core Minimal API。
+- 第三方 NuGet 包只有 `Microsoft.Extensions.Hosting.WindowsServices`（Windows 服务宿主支持）。
+- JSON 使用 `System.Text.Json` 源生成器，兼容裁剪发布。
+- 前端资源、默认配置与参考图标均内嵌进可执行文件；Web 端不访问任何外部 CDN。
+- Linux 交叉发布时首次会从 NuGet 下载 `linux-x64` 运行时包，之后可离线构建。
+- 可执行文件约 20 MB 左右（随版本略有变化）。
+
+## 9. 项目结构
+
+```text
+Codebase/
+  ServerDashboard/
+    Program.cs                    # 启动、Kestrel、中间件、DI
+    AppPaths.cs                   # 程序/数据目录定位与回退
+    Configuration/                # Config.cfg 模型、校验、周期重载
+    Metrics/                      # Windows/Linux CPU、内存、网络、GPU 采集
+    Disks/                        # 磁盘枚举、Windows 型号读取、Linux 挂载
+    Security/                     # 权限检查、限流、防注入
+    Services/                     # 命令执行
+    State/                        # 采样、内存历史、JSON 持久化、清理
+    Web/                          # API、DTO、图标、内嵌 Web 资源
+    WebAssets/                    # index.html / app.css / app.js
+    Assets/Icons/                 # 内嵌参考图标
+    Resources/DefaultCfg.json     # 内置默认配置
+  Deploy/
+    Windows/                      # 启动、服务安装/卸载脚本
+    Linux/                        # 启动、systemd 安装/卸载脚本
+  build.ps1 / build.sh
+  README.md
+DefaultCfg.json                    # 默认配置参考
+Icons/                             # 提供的图标集
+Release/                           # 构建产物
+```
+
+## 10. HTTP API 摘要
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/overview` | 主机、CPU、内存、GPU、网络、配置摘要与历史曲线 |
+| GET | `/api/tools` | 运维工具列表 |
+| POST | `/api/tools/{index}/execute` | 执行指定工具，Body：`{"Variables":{"var":"value"}}` |
+| GET | `/api/disks` | 已挂载卷与（Linux）未挂载设备 |
+| POST | `/api/disks/mount` | Linux 挂载，Body：`{"Device":"/dev/sda1","MountName":"data1"}` |
+| GET | `/api/icon?path=Icons/lock.png` | 图标（限制在 Icons 目录或内嵌图标） |
+| GET | `/api/health` | 健康检查 |
+
+所有接口与页面同源，无跨域配置。命令执行接口会应用 `TrafficControl` 限流。
+
+## 11. 平台与 GPU 支持矩阵
+
+| 平台 / GPU | 型号 | 显存 | 利用率 | 显存占用 |
+| --- | --- | --- | --- | --- |
+| Windows + NVIDIA（有 `nvidia-smi`） | ✅ | ✅ | ✅ | ✅ |
+| Linux + NVIDIA（有 `nvidia-smi`） | ✅ | ✅ | ✅ | ✅ |
+| Linux + AMD（amdgpu sysfs） | ✅（lspci 可选） | ✅ | ✅ | ✅ |
+| Linux + Intel / 其他 | ✅（lspci 可选） | 部分 | ❌ 显示 — | 部分 |
+| Windows + 非 NVIDIA | ✅（注册表） | ✅（若驱动提供） | ❌ 显示 — | ❌ 显示 — |
+| 无 GPU / 虚拟机显示适配器 | 不显示 GPU 面板 | — | — | — |
+
+- Windows 下会过滤 Microsoft Remote Display、Hyper-V Video、ToDesk、Parsec、ASPEED BMC 等虚拟/带外显示适配器。
+- 无法获取的指标以 `—` 展示，不会伪造为 0。
+- NVIDIA 依赖驱动自带的 `nvidia-smi`；未安装时 NVIDIA 面板可能仅显示注册表中的基础信息或不显示。
+
+## 12. 验证与已知限制
+
+已在以下环境完成构建与功能验证：
+
+- Windows Server 2022 Datacenter（构建环境）；
+- AMD EPYC 9654，384 逻辑处理器，512 GB 内存；
+- 2 × NVIDIA GeForce RTX 3090（`nvidia-smi` 正常）；
+- 8 个 Windows 卷（型号通过 `IOCTL_STORAGE_QUERY_PROPERTY` 正确读取）。
+
+已验证：主页实时指标与图表、配置热重载、工具执行（`IsSuccess` / `RawResult` 路径）、注入拦截、429 限流、磁盘列表、图标回退、服务安装与启动（Windows）。
+
+已知限制：
+
+- 本次构建环境为 Windows，Linux 版本已成功交叉编译并生成自包含单文件，但**未在真实 Ubuntu 主机上做运行验证**。首次部署建议执行 `./start-dashboard.sh --check`，再以 `--install-deps` 安装 util-linux。Linux 专用代码路径包括 `/proc`、`/sys`、`lsblk`、`mount` 与 systemd 单元。
+- Windows 非 NVIDIA GPU 的实时利用率未接入 PDH/DXGI；仅展示注册表中的型号与显存。
+- 无内置鉴权，必须部署在受控网络。
+- 挂载操作直接调用系统 `mount`，不修改 `/etc/fstab`，重启后不会自动挂载。
+- 程序启动时无法自动提权；Linux 挂载需要 root 运行。

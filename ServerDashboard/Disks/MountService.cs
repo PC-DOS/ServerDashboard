@@ -1,0 +1,182 @@
+using System.Globalization;
+using ServerDashboard.Logging;
+using ServerDashboard.Security;
+using ServerDashboard.Services;
+
+namespace ServerDashboard.Disks;
+
+/// <summary>挂载操作结果。</summary>
+public sealed class MountOutcome
+{
+    public bool Success { get; set; }
+    public string Message { get; set; } = string.Empty;
+    public string? Output { get; set; }
+    public string? MountPoint { get; set; }
+}
+
+/// <summary>
+/// Linux 下将未挂载设备挂载到 /mnt/{name}。
+/// 挂载点强制位于 /mnt/ 下，名称只允许字母、数字、点、下划线和短横线。
+/// </summary>
+public sealed class MountService
+{
+    private readonly DiskService oDiskService;
+    private readonly CommandRunner oCommandRunner;
+    private readonly AppLogger oLogger;
+
+    public MountService(DiskService oDiskService, CommandRunner oCommandRunner, AppLogger oLogger)
+    {
+        this.oDiskService = oDiskService;
+        this.oCommandRunner = oCommandRunner;
+        this.oLogger = oLogger;
+    }
+
+    public async Task<MountOutcome> MountAsync(string sDevice, string? sMountName, CancellationToken oCancellationToken = default)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return Error("挂载功能仅在 Linux 环境下可用。");
+        }
+
+        if (!PrivilegeCheck.IsElevated())
+        {
+            return Error("挂载操作需要 root 权限，请以 root 或通过 systemd 服务运行程序。");
+        }
+
+        string sNormalizedDevice = (sDevice ?? string.Empty).Trim();
+        if (!sNormalizedDevice.StartsWith("/dev/", StringComparison.Ordinal) ||
+            sNormalizedDevice.Contains("..", StringComparison.Ordinal) ||
+            sNormalizedDevice.Length > 256)
+        {
+            return Error("设备路径不合法。");
+        }
+
+        DiskSnapshot oSnapshot = oDiskService.GetSnapshot(bForceRefresh: true);
+        UnmountedDevice? oDevice = oSnapshot.UnmountedDevices
+            .FirstOrDefault(o => string.Equals(o.Device, sNormalizedDevice, StringComparison.Ordinal));
+        if (oDevice == null)
+        {
+            return Error("该设备不在当前未挂载设备列表中，可能已被挂载或已移除。");
+        }
+
+        string sResolvedMountName = string.IsNullOrWhiteSpace(sMountName)
+            ? Path.GetFileName(sNormalizedDevice)
+            : sMountName.Trim();
+
+        if (!InjectionGuard.TryNormalizeMountName(sResolvedMountName, out string sSafeName, out string sReason))
+        {
+            return Error(sReason);
+        }
+
+        string sTarget = Path.Combine("/mnt", sSafeName);
+        string sFullTarget;
+        try
+        {
+            sFullTarget = Path.GetFullPath(sTarget);
+        }
+        catch
+        {
+            return Error("挂载点路径不合法。");
+        }
+
+        if (!sFullTarget.StartsWith("/mnt/", StringComparison.Ordinal) || sFullTarget == "/mnt")
+        {
+            return Error("挂载点必须位于 /mnt/ 目录内。");
+        }
+
+        if (IsAlreadyMounted(sFullTarget))
+        {
+            return Error($"挂载点 {sFullTarget} 已被占用，请选择其他名称。");
+        }
+
+        try
+        {
+            if (!Directory.Exists("/mnt"))
+            {
+                Directory.CreateDirectory("/mnt");
+            }
+
+            if (!Directory.Exists(sFullTarget))
+            {
+                Directory.CreateDirectory(sFullTarget);
+            }
+        }
+        catch (Exception oException)
+        {
+            oLogger.Error($"创建挂载点 {sFullTarget} 失败", oException);
+            return Error($"创建挂载点失败：{oException.Message}");
+        }
+
+        string sMountExecutable = File.Exists("/bin/mount")
+            ? "/bin/mount"
+            : File.Exists("/usr/bin/mount")
+                ? "/usr/bin/mount"
+                : "mount";
+
+        oLogger.Info($"尝试挂载设备 {sNormalizedDevice} 到 {sFullTarget}");
+        CommandResult oResult = await oCommandRunner
+            .RunDirectAsync(sMountExecutable, new[] { sNormalizedDevice, sFullTarget }, oCancellationToken)
+            .ConfigureAwait(false);
+
+        if (!oResult.Success)
+        {
+            string sErrorMessage = string.IsNullOrWhiteSpace(oResult.Output)
+                ? $"mount 退出码 {oResult.ExitCode}"
+                : oResult.Output;
+            oLogger.Warn($"挂载 {sNormalizedDevice} 到 {sFullTarget} 失败：{sErrorMessage}");
+            return new MountOutcome
+            {
+                Success = false,
+                Message = "挂载失败。",
+                Output = sErrorMessage,
+                MountPoint = sFullTarget
+            };
+        }
+
+        oDiskService.Invalidate();
+        oLogger.Info($"挂载成功：{sNormalizedDevice} -> {sFullTarget}");
+        return new MountOutcome
+        {
+            Success = true,
+            Message = $"已成功将 {sNormalizedDevice} 挂载到 {sFullTarget}",
+            Output = string.IsNullOrWhiteSpace(oResult.Output) ? null : oResult.Output,
+            MountPoint = sFullTarget
+        };
+    }
+
+    private static bool IsAlreadyMounted(string sTarget)
+    {
+        try
+        {
+            foreach (string sLine in File.ReadLines("/proc/self/mounts"))
+            {
+                string[] arrParts = sLine.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (arrParts.Length < 2)
+                {
+                    continue;
+                }
+
+                string sMountPoint = arrParts[1]
+                    .Replace("\\040", " ", StringComparison.Ordinal)
+                    .Replace("\\011", "\t", StringComparison.Ordinal)
+                    .Replace("\\134", "\\", StringComparison.Ordinal);
+
+                if (string.Equals(sMountPoint, sTarget, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+        }
+        catch
+        {
+            // ignored
+        }
+
+        return false;
+    }
+
+    private static MountOutcome Error(string sMessage)
+    {
+        return new MountOutcome { Success = false, Message = sMessage };
+    }
+}
