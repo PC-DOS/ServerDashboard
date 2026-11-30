@@ -363,4 +363,4 @@ MigrationBackup/
 FodyWeavers.xsd
 
 # Runtime generated admin password
-DefaultPass.txt
+AdminPass.txt

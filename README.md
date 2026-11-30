@@ -33,7 +33,7 @@
   - 启动时检查管理员 / root 权限。
   - 基于 IP 的每秒命令提交限流；每个工具可用 `TrafficControlOverride` 覆盖限流值。
   - 运维工具输入防注入检查；可对单个工具显式跳过。
-  - 管理员密码使用 MD5 存于配置；未设置时启动阶段生成 8 位随机密码写入 `DefaultPass.txt`。
+  - 管理员密码以明文保存在程序目录 `AdminPass.txt`；启动时读取，文件不存在或为空时生成 8 位随机密码写入。
 
 ## 2. 目标环境与依赖
 
@@ -178,7 +178,6 @@ sudo ./uninstall-service.sh
 {
     "Port": 5245,
     "Title": "运维看板",
-    "AdminPasswordMD5": "",
     "Icon": "Icons/settings.png",
     "Notification": "",
     "TrafficControl": 2,
@@ -206,19 +205,19 @@ sudo ./uninstall-service.sh
 | --- | --- | --- |
 | `Port` | int | 监听端口，1–65535。仅在启动时生效；运行中修改并重载会被忽略，需重启。 |
 | `Title` | string | 网页顶部与浏览器标题栏标题。为空时回退为“运维看板”。 |
-| `AdminPasswordMD5` | string | 管理员密码的 32 位十六进制 MD5。为空时每次启动生成 8 位随机密码并写入 `DefaultPass.txt`。 |
 | `Icon` | string | 浏览器图标路径，例如 `Icons/settings.png`。为空、非法或文件不存在时使用内置 `settings.png`。 |
 | `Notification` | string | 主页顶部运维通知。为空或未定义时不显示。 |
 | `TrafficControl` | int | 单个 IP 每秒最多可提交的命令数量；`<= 0` 表示不限制。 |
 | `MaintenanceTools` | array | 运维工具数组，见下。 |
 
-#### 管理员密码 MD5
+#### 管理员密码文件
 
-- Windows PowerShell 5.1：`$md5=[Security.Cryptography.MD5]::Create(); [BitConverter]::ToString($md5.ComputeHash([Text.Encoding]::UTF8.GetBytes("你的密码"))).Replace("-","").ToLower()`
-- Linux：`printf '%s' '你的密码' | md5sum | cut -d' ' -f1`
-- 将输出填入 `AdminPasswordMD5` 后重载/重启配置；管理员的“进入/退出”只在浏览器左下角操作。
-- 若 MD5 为空，启动时生成随机密码并写入程序目录的 `DefaultPass.txt`（程序目录不可写时回退到 `Data/DefaultPass.txt`）。文件内容即明文密码，请及时修改 `Config.cfg` 并删除该文件。
-- MD5 只用于轻量级管理门禁，不适合作为高强度口令散列；请通过 HTTPS/VPN 或反向代理保护面板。
+- 管理员密码不再写入 `Config.cfg`，而是使用程序目录下的 `AdminPass.txt`，文件内容为**明文密码**。
+- 启动时若 `AdminPass.txt` 存在且非空，会读取其中的密码；不存在、为空或无法读取时，生成新的 8 位随机密码并写入该文件。
+- 若程序目录不可写，会回退写入 `Data/AdminPass.txt`；启动日志会记录实际使用的路径。
+- 修改密码：直接编辑 `AdminPass.txt` 并重启程序；运行中的进程只在启动阶段读取一次。
+- 旧版本的 `DefaultPass.txt` 和 `AdminPasswordMD5` 配置项已不再使用；如需保留原密码，请把旧 `DefaultPass.txt` 的内容复制到 `AdminPass.txt`，并删除旧文件和配置字段。
+- 该文件是敏感文件，请限制读写权限（Linux 会自动尝试设为 `600`），不要提交到代码仓库或备份到公开位置。管理员的“进入/退出”在浏览器左下角操作。
 
 ### 5.2 运维工具
 
@@ -306,11 +305,11 @@ fail2ban-client unban 1.2.3.4
    - 命令通过 `cmd.exe`（Windows）或 `/bin/sh`（Linux）执行。`IsInjectionCheckBypassed=1` 会绕过检查，请只在完全可信的输入场景使用。
 
 4. **访问控制**
-   - 提供轻量级管理员模式：默认配置的 `AdminPasswordMD5` 为空时，启动阶段生成 8 位随机密码并写入 `DefaultPass.txt`。
+   - 提供轻量级管理员模式：密码以明文保存在 `AdminPass.txt`；文件不存在时，启动阶段生成 8 位随机密码并写入。
    - 管理员会话是服务端随机 Token + HttpOnly/SameSite=Strict Cookie，默认 8 小时有效；登录失败按 IP 限制为 5 次/分钟。
    - `IsAdminOnly` 工具在非管理员模式下不会返回给前端；即使直接调用执行接口也会返回 403。
    - Linux 磁盘卸载要求管理员会话且进程为 root。
-   - 这不是完整的用户/权限系统，也没有 HTTPS 终结；请将面板部署在受控内网、VPN 或在前面加带认证的反向代理。MD5 仅用于轻量门禁，不应视为强密码散列。
+   - 这不是完整的用户/权限系统，也没有 HTTPS 终结；请将面板部署在受控内网、VPN 或在前面加带认证的反向代理。`AdminPass.txt` 为明文密码文件，必须限制文件权限。
    - 运维工具可以执行配置文件中的任意命令；请严格控制 `Config.cfg` 的写权限。
 
 5. **其他**
@@ -478,6 +477,6 @@ Release/                            # 构建产物
 - CPU 温度依赖硬件与驱动暴露传感器：Linux 读取 hwmon/thermal zone；Windows 通过 ACPI/WMI 尽力读取，部分服务器、虚拟机或 Hyper-V 环境不提供该数据，此时页面显示 `—`，不会伪造数值。
 - Windows 磁盘 SMART 使用 PowerShell Storage Reliability 计数器，通常提供健康状态、温度、磨损与序列号，但不提供完整 ATA/NVMe 属性表；需要完整属性表时可在 Windows 安装 smartmontools 后自行扩展。Linux 的 SMART 属性表依赖 smartmontools。
 - Windows 非 NVIDIA GPU 的实时利用率与温度未接入 PDH/DXGI；仅展示注册表中的型号与显存。
-- 管理员模式是单一密码门禁，没有用户、角色、审计或 HTTPS；不要直接暴露到公网。密码使用 MD5 存储，仅适合受控内网。
+- 管理员模式是单一密码门禁，没有用户、角色、审计或 HTTPS；不要直接暴露到公网。密码以明文保存在 `AdminPass.txt`，仅适合受控内网。
 - 挂载/卸载操作直接调用系统 `mount`/`umount`，不修改 `/etc/fstab`，重启后不会自动挂载；卸载关键挂载点会被拒绝。
 - 程序启动时无法自动提权；Linux 挂载、卸载与部分 SMART 读取需要 root 运行。

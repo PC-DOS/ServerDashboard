@@ -22,7 +22,7 @@ oLogger.Info($"数据目录：{AppPaths.DataDirectory}（{AppPaths.DataDirectory
 oLogger.Info($"操作系统：{Environment.OSVersion} / {System.Runtime.InteropServices.RuntimeInformation.OSDescription} / {System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture}");
 
 using ConfigService oConfigService = new(AppPaths.ConfigPath, oLogger);
-AdminAuthService oAdminAuthService = new(oConfigService, oLogger);
+AdminAuthService oAdminAuthService = new(oLogger);
 DashboardConfig oStartupConfig = oConfigService.Current.Config;
 int iPort = oStartupConfig.Port;
 

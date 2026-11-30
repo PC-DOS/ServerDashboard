@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
-using ServerDashboard.Configuration;
 using ServerDashboard.Logging;
 
 namespace ServerDashboard.Security;
@@ -14,34 +13,63 @@ public enum AdminLoginStatus
 }
 
 /// <summary>
-/// 简单的管理员模式：MD5 密码校验 + 服务端随机会话 Cookie。
-/// 未配置密码时，启动阶段生成本次运行使用的 8 位随机密码并写入 DefaultPass.txt。
+/// 简单的管理员模式：AdminPass.txt 明文密码 + 服务端随机会话 Cookie。
+/// 启动时读取程序目录下的 AdminPass.txt；文件不存在或为空时生成 8 位随机密码并写入。
 /// </summary>
 public sealed class AdminAuthService
 {
     public const string CookieName = "ServerDashboardAdmin";
+    public const string PasswordFileName = "AdminPass.txt";
     public static readonly TimeSpan SessionLifetime = TimeSpan.FromHours(8);
 
     private const int MaxFailedAttemptsPerMinute = 5;
     private const int MaxTrackedAddresses = 4096;
+    private const int MaxPasswordFileBytes = 4096;
+    private const int MaxPasswordLength = 256;
 
-    private readonly ConfigService oConfigService;
     private readonly AppLogger oLogger;
     private readonly ConcurrentDictionary<string, DateTimeOffset> dictSessions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, LoginAttemptState> dictAttempts = new(StringComparer.Ordinal);
     private readonly object oAttemptLock = new();
-    private readonly object oGenerateLock = new();
+    private readonly byte[] arrPasswordBytes;
 
-    private string? sGeneratedMd5;
-
-    public AdminAuthService(ConfigService oConfigService, AppLogger oLogger)
+    public AdminAuthService(AppLogger oLogger)
     {
-        this.oConfigService = oConfigService;
         this.oLogger = oLogger;
 
-        if (string.IsNullOrWhiteSpace(oConfigService.Current.Config.AdminPasswordMD5))
+        string sPrimaryPath = Path.Combine(AppPaths.BaseDirectory, PasswordFileName);
+        string sFallbackPath = Path.Combine(AppPaths.DataDirectory, PasswordFileName);
+        bool bPrimaryExists = File.Exists(sPrimaryPath);
+
+        string? sLoadedPath = TryLoadPassword(sPrimaryPath, out byte[]? arrLoaded);
+        if (arrLoaded == null && !bPrimaryExists)
         {
-            EnsureGeneratedPassword();
+            sLoadedPath = TryLoadPassword(sFallbackPath, out arrLoaded);
+        }
+
+        if (arrLoaded != null)
+        {
+            arrPasswordBytes = arrLoaded;
+            oLogger.Info($"已从 {sLoadedPath} 加载管理员密码");
+            return;
+        }
+
+        string sPassword = GeneratePassword(8);
+        arrPasswordBytes = Encoding.UTF8.GetBytes(sPassword);
+
+        string? sWrittenPath = WritePasswordFile(sPrimaryPath, sPassword)
+            ? sPrimaryPath
+            : WritePasswordFile(sFallbackPath, sPassword)
+                ? sFallbackPath
+                : null;
+
+        if (sWrittenPath != null)
+        {
+            oLogger.Warn($"未找到有效的 {PasswordFileName}，已生成新的 8 位随机管理员密码并写入：{sWrittenPath}");
+        }
+        else
+        {
+            oLogger.Error($"未找到有效的 {PasswordFileName}，且无法写入密码文件；管理员模式将不可用");
         }
     }
 
@@ -132,60 +160,60 @@ public sealed class AdminAuthService
 
     private bool VerifyPassword(string sPassword)
     {
-        string sExpected = GetEffectiveMd5();
-        if (string.IsNullOrWhiteSpace(sExpected))
+        if (arrPasswordBytes.Length == 0)
         {
             return false;
         }
 
-        byte[] arrComputed = Encoding.ASCII.GetBytes(ComputeMd5(sPassword));
-        byte[] arrExpected = Encoding.ASCII.GetBytes(sExpected);
-        return arrComputed.Length == arrExpected.Length &&
-               CryptographicOperations.FixedTimeEquals(arrComputed, arrExpected);
+        byte[] arrProvided = Encoding.UTF8.GetBytes(sPassword);
+        return arrProvided.Length == arrPasswordBytes.Length &&
+               CryptographicOperations.FixedTimeEquals(arrProvided, arrPasswordBytes);
     }
 
-    private string GetEffectiveMd5()
+    private string? TryLoadPassword(string sPath, out byte[]? arrPassword)
     {
-        string sConfigured = (oConfigService.Current.Config.AdminPasswordMD5 ?? string.Empty).Trim().ToLowerInvariant();
-        if (sConfigured.Length == 32 && sConfigured.All(Uri.IsHexDigit))
+        arrPassword = null;
+        if (!File.Exists(sPath))
         {
-            return sConfigured;
+            return null;
         }
 
-        EnsureGeneratedPassword();
-        return sGeneratedMd5 ?? string.Empty;
-    }
-
-    private void EnsureGeneratedPassword()
-    {
-        if (!string.IsNullOrWhiteSpace(sGeneratedMd5))
+        try
         {
-            return;
+            FileInfo oInfo = new(sPath);
+            if (oInfo.Length > MaxPasswordFileBytes)
+            {
+                oLogger.Warn($"{sPath} 超过 {MaxPasswordFileBytes} 字节，将忽略并重新生成管理员密码");
+                return null;
+            }
+
+            string sPassword = File.ReadAllText(sPath, Encoding.UTF8)
+                .TrimEnd('\r', '\n');
+            if (sPassword.Length == 0)
+            {
+                oLogger.Warn($"{sPath} 为空，将重新生成管理员密码");
+                return null;
+            }
+
+            if (sPassword.Contains('\r') || sPassword.Contains('\n'))
+            {
+                oLogger.Warn($"{sPath} 包含多行内容，将忽略并重新生成管理员密码");
+                return null;
+            }
+
+            if (sPassword.Length > MaxPasswordLength)
+            {
+                oLogger.Warn($"{sPath} 中的密码超过 {MaxPasswordLength} 个字符，将忽略并重新生成管理员密码");
+                return null;
+            }
+
+            arrPassword = Encoding.UTF8.GetBytes(sPassword);
+            return sPath;
         }
-
-        lock (oGenerateLock)
+        catch (Exception oException)
         {
-            if (!string.IsNullOrWhiteSpace(sGeneratedMd5))
-            {
-                return;
-            }
-
-            string sPassword = GeneratePassword(8);
-            string sPrimaryPath = Path.Combine(AppPaths.BaseDirectory, "DefaultPass.txt");
-            string sFallbackPath = Path.Combine(AppPaths.DataDirectory, "DefaultPass.txt");
-            string? sWrittenPath = WritePasswordFile(sPrimaryPath, sPassword) ? sPrimaryPath : null;
-            sWrittenPath ??= WritePasswordFile(sFallbackPath, sPassword) ? sFallbackPath : null;
-
-            if (sWrittenPath != null)
-            {
-                oLogger.Warn($"AdminPasswordMD5 为空，已生成本次运行的随机管理员密码，写入：{sWrittenPath}");
-            }
-            else
-            {
-                oLogger.Error("AdminPasswordMD5 为空，且无法写入 DefaultPass.txt；管理员模式将不可用，请在 Config.cfg 中设置 MD5");
-            }
-
-            sGeneratedMd5 = ComputeMd5(sPassword);
+            oLogger.Error($"读取 {sPath} 失败，将尝试重新生成管理员密码", oException);
+            return null;
         }
     }
 
@@ -227,12 +255,6 @@ public sealed class AdminAuthService
         }
 
         return oBuilder.ToString();
-    }
-
-    private static string ComputeMd5(string sValue)
-    {
-        byte[] arrHash = MD5.HashData(Encoding.UTF8.GetBytes(sValue));
-        return Convert.ToHexString(arrHash).ToLowerInvariant();
     }
 
     private bool IsRateLimited(string sIpAddress)

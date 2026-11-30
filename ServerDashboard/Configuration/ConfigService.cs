@@ -199,16 +199,6 @@ public sealed class ConfigService : IDisposable
             oConfig.Notification = oConfig.Notification[..4000];
         }
 
-        string sAdminMd5 = (oConfig.AdminPasswordMD5 ?? string.Empty).Trim();
-        if (sAdminMd5.Length > 0 &&
-            (sAdminMd5.Length != 32 || !sAdminMd5.All(Uri.IsHexDigit)))
-        {
-            oLogger.Warn("AdminPasswordMD5 不是 32 位十六进制 MD5，已按空值处理并生成本次运行的随机管理员密码");
-            sAdminMd5 = string.Empty;
-        }
-
-        oConfig.AdminPasswordMD5 = sAdminMd5.ToLowerInvariant();
-
         if (oConfig.TrafficControl < 0)
         {
             oConfig.TrafficControl = 0;

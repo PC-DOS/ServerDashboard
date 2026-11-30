@@ -1,7 +1,6 @@
 {
     "Port" : 5245,
     "Title" : "运维看板",
-    "AdminPasswordMD5" : "",
     "Icon" : "Icons/settings.png",
     "Notification" : "",
     "TrafficControl" : 2,
