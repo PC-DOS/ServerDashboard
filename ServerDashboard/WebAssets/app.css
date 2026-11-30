@@ -108,27 +108,12 @@ code {
     color: #FFFFFF;
 }
 
-.brand-bars {
-    display: flex;
-    flex: 0 0 auto;
-    align-items: flex-end;
-    gap: 4px;
-    height: 30px;
-}
-
-.brand-bars i {
+.brand-icon {
     display: block;
-    width: 4px;
-    height: 30px;
-    background: #FFFFFF;
-}
-
-.brand-bars i:nth-child(2) {
-    height: 21px;
-}
-
-.brand-bars i:nth-child(3) {
-    height: 26px;
+    flex: 0 0 auto;
+    width: 36px;
+    height: 36px;
+    object-fit: contain;
 }
 
 .brand-title {
@@ -2272,20 +2257,9 @@ code {
         font-size: 19px;
     }
 
-    .brand-bars {
-        height: 26px;
-    }
-
-    .brand-bars i {
-        height: 26px;
-    }
-
-    .brand-bars i:nth-child(2) {
-        height: 18px;
-    }
-
-    .brand-bars i:nth-child(3) {
-        height: 22px;
+    .brand-icon {
+        width: 30px;
+        height: 30px;
     }
 
     .topbar-main {

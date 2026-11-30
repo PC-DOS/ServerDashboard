@@ -658,6 +658,14 @@
         document.title = config.Title || '运维看板';
         setText('brandTitle', config.Title || '运维看板');
         setText('sidePort', config.Port);
+        const brandIcon = $('brandIcon');
+        if (brandIcon && config.IconUrl) {
+            const sVersionedIconUrl = `${config.IconUrl}${config.IconUrl.includes('?') ? '&' : '?'}v=${encodeURIComponent(config.Version ?? 0)}`;
+            if (brandIcon.getAttribute('src') !== sVersionedIconUrl) {
+                brandIcon.src = sVersionedIconUrl;
+            }
+        }
+
         const favicon = $('favicon');
         const sFaviconUrl = config.FavIconUrl || config.IconUrl;
         if (favicon && sFaviconUrl) {
