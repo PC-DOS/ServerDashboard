@@ -471,7 +471,11 @@ public static class ApiEndpoints
                 return;
             }
 
-            MountOutcome oOutcome = await oMountService.MountAsync(oRequest.Device, oRequest.MountName, CancellationToken.None);
+            MountOutcome oOutcome = await oMountService.MountAsync(
+                oRequest.Device,
+                oRequest.MountName,
+                oAdminAuthService.IsAdmin(oContext),
+                CancellationToken.None);
             SimpleResultDto oDto = new()
             {
                 Success = oOutcome.Success,

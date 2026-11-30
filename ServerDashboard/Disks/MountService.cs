@@ -15,8 +15,8 @@ public sealed class MountOutcome
 }
 
 /// <summary>
-/// Linux 下将未挂载设备挂载到 /mnt/{name}。
-/// 挂载点强制位于 /mnt/ 下，名称只允许字母、数字、点、下划线和短横线。
+/// Linux 下将未挂载设备挂载到 /mnt/{name}；管理员模式允许传入任意绝对路径。
+/// 普通模式及默认挂载点强制位于 /mnt/ 下。
 /// </summary>
 public sealed class MountService
 {
@@ -31,7 +31,11 @@ public sealed class MountService
         this.oLogger = oLogger;
     }
 
-    public async Task<MountOutcome> MountAsync(string sDevice, string? sMountName, CancellationToken oCancellationToken = default)
+    public async Task<MountOutcome> MountAsync(
+        string sDevice,
+        string? sMountName,
+        bool bAllowArbitraryPath = false,
+        CancellationToken oCancellationToken = default)
     {
         if (!OperatingSystem.IsLinux())
         {
@@ -59,34 +63,70 @@ public sealed class MountService
             return Error("该设备不在当前未挂载设备列表中，可能已被挂载或已移除。");
         }
 
-        string sResolvedMountName = string.IsNullOrWhiteSpace(sMountName)
+        string sRequested = string.IsNullOrWhiteSpace(sMountName)
             ? Path.GetFileName(sNormalizedDevice)
             : sMountName.Trim();
 
-        if (!InjectionGuard.TryNormalizeMountName(sResolvedMountName, out string sSafeName, out string sReason))
-        {
-            return Error(sReason);
-        }
-
-        string sTarget = Path.Combine("/mnt", sSafeName);
         string sFullTarget;
-        try
+        if (bAllowArbitraryPath && sRequested.StartsWith("/", StringComparison.Ordinal))
         {
-            sFullTarget = Path.GetFullPath(sTarget);
-        }
-        catch
-        {
-            return Error("挂载点路径不合法。");
-        }
+            if (sRequested.Contains("..", StringComparison.Ordinal) ||
+                sRequested.Length > 512 ||
+                sRequested.Contains('\0'))
+            {
+                return Error("挂载点路径不合法。");
+            }
 
-        if (!sFullTarget.StartsWith("/mnt/", StringComparison.Ordinal) || sFullTarget == "/mnt")
+            try
+            {
+                sFullTarget = Path.GetFullPath(sRequested).TrimEnd('/');
+            }
+            catch
+            {
+                return Error("挂载点路径不合法。");
+            }
+
+            if (sFullTarget.Length == 0)
+            {
+                sFullTarget = "/";
+            }
+
+            if (IsProtectedMountPoint(sFullTarget))
+            {
+                return Error($"挂载点 {sFullTarget} 是关键系统路径，禁止通过面板挂载。");
+            }
+        }
+        else
         {
-            return Error("挂载点必须位于 /mnt/ 目录内。");
+            if (!bAllowArbitraryPath && sRequested.StartsWith("/", StringComparison.Ordinal))
+            {
+                return Error("挂载到任意路径需要管理员模式，请先在左下角输入管理员密码。");
+            }
+
+            if (!InjectionGuard.TryNormalizeMountName(sRequested, out string sSafeName, out string sReason))
+            {
+                return Error(sReason);
+            }
+
+            string sTarget = Path.Combine("/mnt", sSafeName);
+            try
+            {
+                sFullTarget = Path.GetFullPath(sTarget);
+            }
+            catch
+            {
+                return Error("挂载点路径不合法。");
+            }
+
+            if (!sFullTarget.StartsWith("/mnt/", StringComparison.Ordinal) || sFullTarget == "/mnt")
+            {
+                return Error("挂载点必须位于 /mnt/ 目录内。");
+            }
         }
 
         if (IsAlreadyMounted(sFullTarget))
         {
-            return Error($"挂载点 {sFullTarget} 已被占用，请选择其他名称。");
+            return Error($"挂载点 {sFullTarget} 已被占用，请选择其他路径。");
         }
 
         try

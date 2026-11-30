@@ -17,7 +17,7 @@
 - **磁盘管理**
   - 列出 Windows 驱动器或 Linux 挂载点，展示卷标、文件系统、型号、设备名、容量与使用率。
   - 点击任一已挂载卷，弹出详情窗口：挂载点/盘符、设备节点、物理设备、型号、文件系统、容量、序列号、固件、健康状态、温度、通电时长、磨损度，以及可用的 SMART 属性表。
-  - Linux 下额外列出已连接但未挂载的块设备，支持“挂载”到 `/mnt/{设备节点}`，以及“高级”自定义 `/mnt/` 下的挂载点。
+  - Linux 下额外列出已连接但未挂载的块设备，支持“挂载”到 `/mnt/{设备节点}`，以及“高级”自定义 `/mnt/` 下的挂载点；管理员模式下“高级”可直接输入任意绝对路径，目录不存在时自动创建。
   - 管理员模式下，Linux 已挂载卷可执行 `umount`（`/`、`/boot` 等关键挂载点会被拒绝）。
 - **管理员模式**
   - 左下角输入管理员密码进入；会话保存在 HttpOnly Cookie 中，默认 8 小时有效。
@@ -309,6 +309,7 @@ fail2ban-client unban 1.2.3.4
    - 管理员会话是服务端随机 Token + HttpOnly/SameSite=Strict Cookie，默认 8 小时有效；登录失败按 IP 限制为 5 次/分钟。
    - `IsAdminOnly` 工具在非管理员模式下不会返回给前端；即使直接调用执行接口也会返回 403。
    - Linux 磁盘卸载要求管理员会话且进程为 root。
+   - 管理员模式下的 Linux“高级挂载”允许输入任意绝对路径；服务端会拒绝 `/`、`/boot`、`/proc`、`/sys`、`/dev` 等关键路径，普通模式仍限制在 `/mnt/` 下。
    - 这不是完整的用户/权限系统，也没有 HTTPS 终结；请将面板部署在受控内网、VPN 或在前面加带认证的反向代理。`AdminPass.txt` 为明文密码文件，必须限制文件权限。
    - 运维工具可以执行配置文件中的任意命令；请严格控制 `Config.cfg` 的写权限。
 
@@ -437,7 +438,7 @@ Release/                            # 构建产物
 | GET | `/api/tools` | 运维工具列表（非管理员自动隐藏 `IsAdminOnly` 工具） |
 | POST | `/api/tools/{index}/execute` | 执行指定工具，Body：`{"Variables":{"var":"value"}}` |
 | GET | `/api/disks` | 已挂载卷与（Linux）未挂载设备 |
-| POST | `/api/disks/mount` | Linux 挂载，Body：`{"Device":"/dev/sda1","MountName":"data1"}` |
+| POST | `/api/disks/mount` | Linux 挂载，Body：`{"Device":"/dev/sda1","MountName":"data1"}`；管理员可将 `MountName` 设为任意绝对路径 |
 | POST | `/api/disks/unmount` | Linux 卸载（要求管理员会话），Body：`{"Device":"/dev/sda1","MountPoint":"/mnt/data1"}` |
 | POST | `/api/disks/detail` | 磁盘详情与 SMART，Body：`{"Device":"C:","MountPoint":"C:\\"}` |
 | GET | `/api/icon?path=Icons/lock.png` | 图标（限制在 Icons 目录或内嵌图标） |

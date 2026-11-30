@@ -45,6 +45,7 @@
         toolsVersion: -1,
         activeTool: null,
         mountDevice: null,
+        mountAdminMode: false,
         gpuPanels: new Map(),
         gpuSequence: 0,
         overviewInFlight: false,
@@ -1656,8 +1657,10 @@
         }
         if (!data.IsElevated) {
             noteParts.push('当前进程不是 root，挂载按钮不可用。');
+        } else if (state.adminMode) {
+            noteParts.push('默认挂载点：/mnt/{设备节点}；管理员模式下的“高级”可输入任意绝对路径。');
         } else {
-            noteParts.push('默认挂载点：/mnt/{设备节点}；高级模式可自定义 /mnt/ 下的子目录。');
+            noteParts.push('默认挂载点：/mnt/{设备节点}；高级模式可自定义 /mnt/ 下的子目录，任意路径需要管理员模式。');
         }
         setText('unmountedNote', noteParts.join(' '));
     }
@@ -2012,6 +2015,10 @@
         $('diskCloseX').addEventListener('click', () => closeModal('diskModal'));
         $('mountSubmit').addEventListener('click', submitMount);
         $('mountName').addEventListener('input', (event) => {
+            if (state.mountAdminMode) {
+                return;
+            }
+
             const cleaned = event.target.value.replace(/[^A-Za-z0-9._-]/g, '').replace(/^[.-]+/, '');
             if (event.target.value !== cleaned) {
                 event.target.value = cleaned;
@@ -2041,9 +2048,43 @@
 
     function openMountModal(device) {
         state.mountDevice = device;
-        setText('mountDevice', device);
+        state.mountAdminMode = state.adminMode;
+
         const input = $('mountName');
-        input.value = defaultMountName(device).replace(/[^A-Za-z0-9._-]/g, '');
+        const prefix = $('mountPrefix');
+        const hint = $('mountHint');
+        const icon = $('mountIcon');
+        const sDefaultName = defaultMountName(device).replace(/[^A-Za-z0-9._-]/g, '');
+        setText('mountDevice', device);
+
+        if (state.mountAdminMode) {
+            input.value = `/mnt/${sDefaultName || 'data'}`;
+            input.maxLength = 512;
+            input.placeholder = '/data';
+            if (prefix) {
+                prefix.hidden = true;
+            }
+            if (hint) {
+                hint.textContent = '管理员模式：可输入任意绝对路径；目录不存在时会自动创建，关键系统路径会被拒绝。';
+            }
+            if (icon) {
+                icon.textContent = 'PATH';
+            }
+        } else {
+            input.value = sDefaultName;
+            input.maxLength = 64;
+            input.placeholder = 'data1';
+            if (prefix) {
+                prefix.hidden = false;
+            }
+            if (hint) {
+                hint.textContent = '挂载点必须位于 /mnt/ 下，只允许字母、数字、点、下划线与短横线。';
+            }
+            if (icon) {
+                icon.textContent = '/mnt';
+            }
+        }
+
         openModal('mountModal');
         window.setTimeout(() => input.focus(), 80);
     }
@@ -2057,7 +2098,12 @@
         }
 
         if (!name) {
-            toast('请输入挂载点名称', 'warning');
+            toast(state.mountAdminMode ? '请输入挂载点绝对路径' : '请输入挂载点名称', 'warning');
+            return;
+        }
+
+        if (state.mountAdminMode && !name.startsWith('/')) {
+            toast('管理员模式挂载需要输入以 / 开头的绝对路径', 'warning');
             return;
         }
 

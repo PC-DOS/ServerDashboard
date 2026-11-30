@@ -333,7 +333,7 @@
 <div class="modal-layer" id="mountModal" hidden>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="mountTitle">
         <div class="modal-head">
-            <div class="modal-head-icon modal-head-icon-static">/mnt</div>
+            <div class="modal-head-icon modal-head-icon-static" id="mountIcon">/mnt</div>
             <div class="modal-heading">
                 <span class="eyebrow">ADVANCED MOUNT</span>
                 <h3 id="mountTitle">高级挂载</h3>
@@ -345,11 +345,11 @@
             <label class="field">
                 <span>挂载点</span>
                 <span class="input-prefix">
-                    <b>/mnt/</b>
+                    <b id="mountPrefix">/mnt/</b>
                     <input type="text" id="mountName" maxlength="64" autocomplete="off" spellcheck="false" placeholder="data1">
                 </span>
             </label>
-            <p class="hint">挂载点必须位于 <code>/mnt/</code> 下，只允许字母、数字、点、下划线与短横线。</p>
+            <p class="hint" id="mountHint">挂载点必须位于 <code>/mnt/</code> 下，只允许字母、数字、点、下划线与短横线。</p>
         </div>
         <div class="modal-foot">
             <span class="modal-hint">需要 root 权限</span>
