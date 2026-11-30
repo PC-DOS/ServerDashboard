@@ -280,6 +280,102 @@ code {
     background: #6CCB5F;
 }
 
+.admin-box {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(255, 255, 255, 0.28);
+}
+
+.admin-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    color: rgba(255, 255, 255, 0.72);
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
+.admin-head strong {
+    color: #FFFFFF;
+    font-size: 9px;
+    font-weight: 600;
+}
+
+.admin-login {
+    display: flex;
+    margin-top: 6px;
+}
+
+.admin-password {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 28px;
+    padding: 0 8px;
+    border: 1px solid #FFFFFF;
+    background: #FFFFFF;
+    color: #1A1A1A;
+    font-size: 11px;
+}
+
+.admin-password:focus {
+    outline: 2px solid var(--blue-light);
+    outline-offset: -2px;
+}
+
+.admin-submit {
+    flex: 0 0 auto;
+    height: 28px;
+    padding: 0 10px;
+    border: 1px solid #FFFFFF;
+    border-left: 0;
+    background: var(--blue-light);
+    color: #FFFFFF;
+    font-size: 10.5px;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.admin-submit:hover {
+    background: #FFFFFF;
+    color: var(--blue);
+}
+
+.admin-submit:disabled {
+    opacity: 0.65;
+    cursor: wait;
+}
+
+.admin-active {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 6px;
+}
+
+.admin-active-label {
+    color: #8FE3FF;
+    font-size: 10px;
+}
+
+.admin-logout {
+    height: 25px;
+    padding: 0 8px;
+    border: 1px solid rgba(255, 255, 255, 0.75);
+    background: transparent;
+    color: #FFFFFF;
+    font-size: 10px;
+    cursor: pointer;
+}
+
+.admin-logout:hover {
+    background: #FFFFFF;
+    color: var(--blue);
+}
+
 .conn-line.is-offline .status-block {
     background: #FF6B6B;
 }
@@ -754,6 +850,85 @@ code {
 .chart {
     position: relative;
     width: 100%;
+    padding-left: 58px;
+}
+
+.chart-axis {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 52px;
+    pointer-events: none;
+}
+
+.chart-axis span {
+    position: absolute;
+    right: 6px;
+    transform: translateY(-50%);
+    color: var(--muted);
+    font-size: 9px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.chart-cursor {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background: rgba(0, 32, 96, 0.35);
+    pointer-events: none;
+    z-index: 2;
+}
+
+.chart-tooltip {
+    position: absolute;
+    z-index: 3;
+    min-width: 132px;
+    padding: 7px 9px;
+    background: #002060;
+    color: #FFFFFF;
+    font-size: 10px;
+    pointer-events: none;
+}
+
+.chart-tooltip-time {
+    margin-bottom: 5px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.28);
+    color: #8FE3FF;
+    font-size: 9px;
+    font-variant-numeric: tabular-nums;
+}
+
+.chart-tooltip-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    line-height: 1.7;
+}
+
+.chart-tooltip-dot {
+    flex: 0 0 auto;
+    width: 7px;
+    height: 7px;
+}
+
+.chart-tooltip-row span {
+    flex: 1 1 auto;
+    overflow: hidden;
+    color: rgba(255, 255, 255, 0.78);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.chart-tooltip-row strong {
+    color: #FFFFFF;
+    font-size: 10px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
 }
 
 .chart-svg {
@@ -1259,6 +1434,13 @@ code {
     font-weight: 600;
 }
 
+.volume-foot-actions {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 8px;
+}
+
 .volume-percent {
     color: var(--blue);
     font-size: 12px;
@@ -1365,6 +1547,17 @@ code {
     background: var(--blue-dark);
 }
 
+.btn-mini.danger {
+    border-color: #A4262C;
+    background: #FFFFFF;
+    color: #A4262C;
+}
+
+.btn-mini.danger:hover {
+    background: #A4262C;
+    color: #FFFFFF;
+}
+
 .btn-mini:disabled {
     opacity: 0.45;
     cursor: not-allowed;
@@ -1443,6 +1636,18 @@ code {
     text-wrap: balance;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
+}
+
+.tool-admin-badge {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 1px 4px;
+    background: #FFFFFF;
+    color: var(--blue);
+    font-size: 8px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    vertical-align: 2px;
 }
 
 .tool-foot {
@@ -2145,6 +2350,19 @@ code {
     .range-btn {
         padding: 0 9px;
         font-size: 10.5px;
+    }
+
+    .chart {
+        padding-left: 48px;
+    }
+
+    .chart-axis {
+        width: 43px;
+    }
+
+    .chart-axis span {
+        right: 4px;
+        font-size: 8px;
     }
 
     .host-strip,

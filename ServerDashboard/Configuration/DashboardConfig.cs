@@ -7,6 +7,7 @@ public sealed class DashboardConfig
 {
     public int Port { get; set; } = 5245;
     public string Title { get; set; } = "运维看板";
+    public string AdminPasswordMD5 { get; set; } = string.Empty;
     public string Icon { get; set; } = "Icons/settings.png";
     public string? Notification { get; set; }
     public int TrafficControl { get; set; }
@@ -18,6 +19,12 @@ public sealed class MaintenanceToolConfig
 {
     public string Name { get; set; } = "未命名工具";
     public string Icon { get; set; } = "Icons/settings.png";
+
+    [JsonConverter(typeof(FlexibleBoolConverter))]
+    public bool IsAdminOnly { get; set; }
+
+    public int TrafficControlOverride { get; set; }
+
     public List<WidgetConfig> Widgets { get; set; } = new();
 
     [JsonConverter(typeof(FlexibleBoolConverter))]

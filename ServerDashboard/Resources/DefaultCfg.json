@@ -1,6 +1,7 @@
 {
     "Port" : 5245,
     "Title" : "运维看板",
+    "AdminPasswordMD5" : "",
     "Icon" : "Icons/settings.png",
     "Notification" : "",
     "TrafficControl" : 2,
@@ -8,6 +9,8 @@
         {
             "Name" : "Fail2Ban解封",
             "Icon" : "Icons/lock.png",
+            "IsAdminOnly" : 0,
+            "TrafficControlOverride" : 0,
             "Widgets" : [
                 {
                     "Type" : "TextBlock",
@@ -28,6 +31,8 @@
         {
             "Name" : "查看被Fail2Ban封禁的IP地址",
             "Icon" : "Icons/lock.png",
+            "IsAdminOnly" : 0,
+            "TrafficControlOverride" : 0,
             "Widgets" : [
                 {
                     "Type" : "TextBlock",
@@ -39,6 +44,80 @@
                 "fail2ban-client status"
             ],
             "ResultPromptType" : "RawResult"
+        },
+        {
+            "Name" : "重置Xorg",
+            "Icon" : "Icons/applications.png",
+            "IsAdminOnly" : 1,
+            "TrafficControlOverride" : 0,
+            "Widgets" : [
+                {
+                    "Type" : "TextBlock",
+                    "Text" : "请输入您的用户名："
+                },
+                {
+                    "Type" : "TextBox",
+                    "Text" : "",
+                    "ResultVar" : "sUserName"
+                }
+            ],
+            "IsInjectionCheckBypassed" : 0,
+            "Commands" : [
+                "pkill -u {sUserName} Xorg"
+            ],
+            "ResultPromptType" : "IsSuccess"
+        },
+        {
+            "Name" : "重置Xorg和Xrdp",
+            "Icon" : "Icons/applications.png",
+            "IsAdminOnly" : 1,
+            "TrafficControlOverride" : 0,
+            "Widgets" : [
+                {
+                    "Type" : "TextBlock",
+                    "Text" : "警告：这将杀死所有用户的Xorg进程，并重启Xrdp服务。"
+                }
+            ],
+            "IsInjectionCheckBypassed" : 0,
+            "Commands" : [
+                "pkill -x Xorg || true",
+                "systemctl restart xrdp"
+            ],
+            "ResultPromptType" : "IsSuccess"
+        },
+        {
+            "Name" : "重启",
+            "Icon" : "Icons/power.png",
+            "IsAdminOnly" : 1,
+            "TrafficControlOverride" : 0,
+            "Widgets" : [
+                {
+                    "Type" : "TextBlock",
+                    "Text" : "警告：这将重启系统。"
+                }
+            ],
+            "IsInjectionCheckBypassed" : 0,
+            "Commands" : [
+                "systemctl reboot"
+            ],
+            "ResultPromptType" : "IsSuccess"
+        },
+        {
+            "Name" : "关机",
+            "Icon" : "Icons/power.png",
+            "IsAdminOnly" : 1,
+            "TrafficControlOverride" : 0,
+            "Widgets" : [
+                {
+                    "Type" : "TextBlock",
+                    "Text" : "警告：这将关闭系统。"
+                }
+            ],
+            "IsInjectionCheckBypassed" : 0,
+            "Commands" : [
+                "poweroff"
+            ],
+            "ResultPromptType" : "IsSuccess"
         }
     ]
 }

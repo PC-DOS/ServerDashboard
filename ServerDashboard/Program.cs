@@ -22,6 +22,7 @@ oLogger.Info($"数据目录：{AppPaths.DataDirectory}（{AppPaths.DataDirectory
 oLogger.Info($"操作系统：{Environment.OSVersion} / {System.Runtime.InteropServices.RuntimeInformation.OSDescription} / {System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture}");
 
 using ConfigService oConfigService = new(AppPaths.ConfigPath, oLogger);
+AdminAuthService oAdminAuthService = new(oConfigService, oLogger);
 DashboardConfig oStartupConfig = oConfigService.Current.Config;
 int iPort = oStartupConfig.Port;
 
@@ -82,6 +83,7 @@ oBuilder.WebHost.ConfigureKestrel(oKestrel =>
 
 oBuilder.Services.AddSingleton(oLogger);
 oBuilder.Services.AddSingleton(oConfigService);
+oBuilder.Services.AddSingleton(oAdminAuthService);
 oBuilder.Services.AddSingleton<MetricsProvider>();
 oBuilder.Services.AddSingleton<GpuCollector>();
 oBuilder.Services.AddSingleton<DashboardState>();

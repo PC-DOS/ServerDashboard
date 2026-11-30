@@ -8,7 +8,7 @@
 
 - **主页**
   - 顶部展示 `Notification` 运维通知；未配置则不显示。
-  - 历史折线图支持切换 10 分钟、1 小时、1 天、3 天、1 周范围；范围选择会保存在浏览器本地。
+  - 历史折线图支持切换 10 分钟、1 小时、1 天、3 天、1 周范围；左侧显示纵轴刻度，鼠标滑过时浮窗显示时间与各系列数值。
   - CPU 型号、物理核心数、逻辑线程数、基准频率；实时占用率圆环、当前温度与历史折线图。
   - 内存总容量、已用/可用容量、交换空间；实时占用率圆环与历史折线图。
   - 每个 GPU 一个独立面板：型号、显存、驱动、总线位置、温度；GPU 利用率与显存占用率双圆环，以及历史折线图。
@@ -18,6 +18,11 @@
   - 列出 Windows 驱动器或 Linux 挂载点，展示卷标、文件系统、型号、设备名、容量与使用率。
   - 点击任一已挂载卷，弹出详情窗口：挂载点/盘符、设备节点、物理设备、型号、文件系统、容量、序列号、固件、健康状态、温度、通电时长、磨损度，以及可用的 SMART 属性表。
   - Linux 下额外列出已连接但未挂载的块设备，支持“挂载”到 `/mnt/{设备节点}`，以及“高级”自定义 `/mnt/` 下的挂载点。
+  - 管理员模式下，Linux 已挂载卷可执行 `umount`（`/`、`/boot` 等关键挂载点会被拒绝）。
+- **管理员模式**
+  - 左下角输入管理员密码进入；会话保存在 HttpOnly Cookie 中，默认 8 小时有效。
+  - 可隐藏仅管理员可见的运维工具；重载工具与磁盘操作需要管理员会话。
+  - 登录失败按 IP 限制为 5 次/分钟。
 - **运维工具**
   - Metro 动态磁贴网格展示 `MaintenanceTools` 中定义的工具。
   - 点击磁贴弹出参数窗口，执行预定义命令序列，并按 `ResultPromptType` 展示结果。
@@ -26,8 +31,9 @@
   - 历史采样与运行日志以 JSON 写入 `Data` 目录；每周清理过期记录。
 - **安全**
   - 启动时检查管理员 / root 权限。
-  - 基于 IP 的每秒命令提交限流。
+  - 基于 IP 的每秒命令提交限流；每个工具可用 `TrafficControlOverride` 覆盖限流值。
   - 运维工具输入防注入检查；可对单个工具显式跳过。
+  - 管理员密码使用 MD5 存于配置；未设置时启动阶段生成 8 位随机密码写入 `DefaultPass.txt`。
 
 ## 2. 目标环境与依赖
 
@@ -172,6 +178,7 @@ sudo ./uninstall-service.sh
 {
     "Port": 5245,
     "Title": "运维看板",
+    "AdminPasswordMD5": "",
     "Icon": "Icons/settings.png",
     "Notification": "",
     "TrafficControl": 2,
@@ -179,6 +186,8 @@ sudo ./uninstall-service.sh
         {
             "Name": "Fail2Ban解封",
             "Icon": "Icons/lock.png",
+            "IsAdminOnly": 0,
+            "TrafficControlOverride": 0,
             "Widgets": [
                 { "Type": "TextBlock", "Text": "请输入您的IP地址" },
                 { "Type": "TextBox", "Text": "0.0.0.0", "ResultVar": "sUserIP" }
@@ -197,10 +206,19 @@ sudo ./uninstall-service.sh
 | --- | --- | --- |
 | `Port` | int | 监听端口，1–65535。仅在启动时生效；运行中修改并重载会被忽略，需重启。 |
 | `Title` | string | 网页顶部与浏览器标题栏标题。为空时回退为“运维看板”。 |
+| `AdminPasswordMD5` | string | 管理员密码的 32 位十六进制 MD5。为空时每次启动生成 8 位随机密码并写入 `DefaultPass.txt`。 |
 | `Icon` | string | 浏览器图标路径，例如 `Icons/settings.png`。为空、非法或文件不存在时使用内置 `settings.png`。 |
 | `Notification` | string | 主页顶部运维通知。为空或未定义时不显示。 |
 | `TrafficControl` | int | 单个 IP 每秒最多可提交的命令数量；`<= 0` 表示不限制。 |
 | `MaintenanceTools` | array | 运维工具数组，见下。 |
+
+#### 管理员密码 MD5
+
+- Windows PowerShell 5.1：`$md5=[Security.Cryptography.MD5]::Create(); [BitConverter]::ToString($md5.ComputeHash([Text.Encoding]::UTF8.GetBytes("你的密码"))).Replace("-","").ToLower()`
+- Linux：`printf '%s' '你的密码' | md5sum | cut -d' ' -f1`
+- 将输出填入 `AdminPasswordMD5` 后重载/重启配置；管理员的“进入/退出”只在浏览器左下角操作。
+- 若 MD5 为空，启动时生成随机密码并写入程序目录的 `DefaultPass.txt`（程序目录不可写时回退到 `Data/DefaultPass.txt`）。文件内容即明文密码，请及时修改 `Config.cfg` 并删除该文件。
+- MD5 只用于轻量级管理门禁，不适合作为高强度口令散列；请通过 HTTPS/VPN 或反向代理保护面板。
 
 ### 5.2 运维工具
 
@@ -208,6 +226,8 @@ sudo ./uninstall-service.sh
 | --- | --- | --- |
 | `Name` | string | 磁贴与弹窗标题。 |
 | `Icon` | string | 磁贴图标路径。 |
+| `IsAdminOnly` | bool/int | `1`、`true` 表示仅在管理员模式下出现在工具列表中，服务端也会拒绝非管理员执行。 |
+| `TrafficControlOverride` | int | 大于 0 时，该工具使用此值作为每秒限流上限，并按工具独立计数；为 0 时使用全局 `TrafficControl`。 |
 | `Widgets` | array | 弹窗控件，从上到下排列；底部固定为“取消 / 确定”。 |
 | `IsInjectionCheckBypassed` | bool/int | `1`、`true` 表示跳过输入注入检查。默认 `0`。 |
 | `Commands` | string[] | 点击“确定”后依次执行的服务器命令；失败即停止后续命令。 |
@@ -254,6 +274,19 @@ fail2ban-client unban 1.2.3.4
 
   该变量主要供开发/验证使用，生产环境建议保持默认 300 秒。
 
+### 5.5 默认管理员工具（Linux）
+
+默认配置中的管理员专用工具使用以下命令：
+
+| 工具 | 命令 |
+| --- | --- |
+| 重置Xorg | `pkill -u {sUserName} Xorg` |
+| 重置Xorg和Xrdp | 先 `pkill -x Xorg || true`，再 `systemctl restart xrdp` |
+| 重启 | `systemctl reboot` |
+| 关机 | `poweroff` |
+
+这些工具默认 `IsAdminOnly=1`，需要先在左下角进入管理员模式；请确认服务器上确实使用 Xorg/Xrdp 后再执行。
+
 ## 6. 安全说明
 
 1. **权限检查**
@@ -262,7 +295,8 @@ fail2ban-client unban 1.2.3.4
    - 权限不足时程序仍可启动以提供监控，但主页会显示权限提示，Linux 挂载接口会拒绝执行。
 
 2. **流量控制**
-   - `TrafficControl` 使用滑动 1 秒窗口，按客户端 IP 限制工具执行与挂载请求。
+   - `TrafficControl` 使用滑动 1 秒窗口，按客户端 IP 限制工具执行、挂载与卸载请求。
+   - 工具配置 `TrafficControlOverride > 0` 时，该工具使用自己的上限并从独立计数桶限流。
    - 超限返回 HTTP 429，并带 `Retry-After: 1`。
 
 3. **防注入**
@@ -272,8 +306,11 @@ fail2ban-client unban 1.2.3.4
    - 命令通过 `cmd.exe`（Windows）或 `/bin/sh`（Linux）执行。`IsInjectionCheckBypassed=1` 会绕过检查，请只在完全可信的输入场景使用。
 
 4. **访问控制**
-   - 本程序**没有内置登录/鉴权**，设计为部署在受控内网或 VPN 后。
-   - 暴露到公网前，请使用防火墙白名单、VPN，或在前面加带认证的反向代理。
+   - 提供轻量级管理员模式：默认配置的 `AdminPasswordMD5` 为空时，启动阶段生成 8 位随机密码并写入 `DefaultPass.txt`。
+   - 管理员会话是服务端随机 Token + HttpOnly/SameSite=Strict Cookie，默认 8 小时有效；登录失败按 IP 限制为 5 次/分钟。
+   - `IsAdminOnly` 工具在非管理员模式下不会返回给前端；即使直接调用执行接口也会返回 403。
+   - Linux 磁盘卸载要求管理员会话且进程为 root。
+   - 这不是完整的用户/权限系统，也没有 HTTPS 终结；请将面板部署在受控内网、VPN 或在前面加带认证的反向代理。MD5 仅用于轻量门禁，不应视为强密码散列。
    - 运维工具可以执行配置文件中的任意命令；请严格控制 `Config.cfg` 的写权限。
 
 5. **其他**
@@ -394,17 +431,20 @@ Release/                            # 构建产物
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/overview` | 主机、CPU、内存、GPU、网络、配置摘要与历史曲线 |
+| GET | `/api/overview` | 主机、CPU、内存、GPU、网络、配置摘要、管理员状态与历史曲线 |
+| POST | `/api/admin/login` | 管理员登录，Body：`{"Password":"..."}`；成功写入 HttpOnly 会话 Cookie |
+| POST | `/api/admin/logout` | 退出管理员模式并删除会话 Cookie |
 | GET | `/api/history?range=10m\|1h\|1d\|3d\|1w` | 指定范围的历史曲线（含 CPU/GPU 温度） |
-| GET | `/api/tools` | 运维工具列表 |
+| GET | `/api/tools` | 运维工具列表（非管理员自动隐藏 `IsAdminOnly` 工具） |
 | POST | `/api/tools/{index}/execute` | 执行指定工具，Body：`{"Variables":{"var":"value"}}` |
 | GET | `/api/disks` | 已挂载卷与（Linux）未挂载设备 |
 | POST | `/api/disks/mount` | Linux 挂载，Body：`{"Device":"/dev/sda1","MountName":"data1"}` |
+| POST | `/api/disks/unmount` | Linux 卸载（要求管理员会话），Body：`{"Device":"/dev/sda1","MountPoint":"/mnt/data1"}` |
 | POST | `/api/disks/detail` | 磁盘详情与 SMART，Body：`{"Device":"C:","MountPoint":"C:\\"}` |
 | GET | `/api/icon?path=Icons/lock.png` | 图标（限制在 Icons 目录或内嵌图标） |
 | GET | `/api/health` | 健康检查 |
 
-所有接口与页面同源，无跨域配置。命令执行接口会应用 `TrafficControl` 限流。
+所有接口与页面同源，无跨域配置。工具执行接口会应用 `TrafficControl` 或工具的 `TrafficControlOverride` 限流；管理员接口使用独立 Cookie 会话。
 
 ## 11. 平台与 GPU 支持矩阵
 
@@ -438,6 +478,6 @@ Release/                            # 构建产物
 - CPU 温度依赖硬件与驱动暴露传感器：Linux 读取 hwmon/thermal zone；Windows 通过 ACPI/WMI 尽力读取，部分服务器、虚拟机或 Hyper-V 环境不提供该数据，此时页面显示 `—`，不会伪造数值。
 - Windows 磁盘 SMART 使用 PowerShell Storage Reliability 计数器，通常提供健康状态、温度、磨损与序列号，但不提供完整 ATA/NVMe 属性表；需要完整属性表时可在 Windows 安装 smartmontools 后自行扩展。Linux 的 SMART 属性表依赖 smartmontools。
 - Windows 非 NVIDIA GPU 的实时利用率与温度未接入 PDH/DXGI；仅展示注册表中的型号与显存。
-- 无内置鉴权，必须部署在受控网络。
-- 挂载操作直接调用系统 `mount`，不修改 `/etc/fstab`，重启后不会自动挂载。
-- 程序启动时无法自动提权；Linux 挂载与部分 SMART 读取需要 root 运行。
+- 管理员模式是单一密码门禁，没有用户、角色、审计或 HTTPS；不要直接暴露到公网。密码使用 MD5 存储，仅适合受控内网。
+- 挂载/卸载操作直接调用系统 `mount`/`umount`，不修改 `/etc/fstab`，重启后不会自动挂载；卸载关键挂载点会被拒绝。
+- 程序启动时无法自动提权；Linux 挂载、卸载与部分 SMART 读取需要 root 运行。

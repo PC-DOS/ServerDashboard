@@ -40,6 +40,17 @@
                 <div class="side-row"><span>主机</span><strong id="sideHost">—</strong></div>
                 <div class="side-row"><span>权限</span><strong id="sidePrivilege">—</strong></div>
                 <div class="config-state" id="configState"><span id="configStateText">配置加载中</span></div>
+                <div class="admin-box" id="adminBox">
+                    <div class="admin-head"><span>管理员模式</span><strong id="adminStateLabel">未启用</strong></div>
+                    <div class="admin-login" id="adminLoginForm">
+                        <input class="admin-password" id="adminPassword" type="password" maxlength="128" placeholder="管理员密码" autocomplete="current-password" spellcheck="false" aria-label="管理员密码">
+                        <button class="admin-submit" type="button" id="adminLoginButton">进入</button>
+                    </div>
+                    <div class="admin-active" id="adminActivePanel" hidden>
+                        <span class="admin-active-label">管理员模式已启用</span>
+                        <button class="admin-logout" type="button" id="adminLogoutButton">退出</button>
+                    </div>
+                </div>
                 <div class="side-build">SERVER DASHBOARD · PORT <span id="sidePort">5245</span></div>
             </div>
         </aside>

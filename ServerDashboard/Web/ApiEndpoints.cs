@@ -33,6 +33,7 @@ public static class ApiEndpoints
         HistoryStore oHistoryStore = oApp.Services.GetRequiredService<HistoryStore>();
         CommandRunner oCommandRunner = oApp.Services.GetRequiredService<CommandRunner>();
         RateLimiter oRateLimiter = oApp.Services.GetRequiredService<RateLimiter>();
+        AdminAuthService oAdminAuthService = oApp.Services.GetRequiredService<AdminAuthService>();
 
         MapAsset(oApp, oWebAssets, "/");
         MapAsset(oApp, oWebAssets, "/index.html");
@@ -91,7 +92,8 @@ public static class ApiEndpoints
                     oMetrics,
                     oIcons,
                     oConfigSnapshot.Config.Port,
-                    oConfigService.ReloadIntervalSeconds);
+                    oConfigService.ReloadIntervalSeconds,
+                    oAdminAuthService.IsAdmin(oContext));
 
                 await WriteJsonAsync(oContext, oDto, DashboardJsonContext.Default.OverviewDto);
             }
@@ -100,6 +102,103 @@ public static class ApiEndpoints
                 oLogger.Error("生成概览数据失败", oException);
                 await WriteErrorAsync(oContext, StatusCodes.Status500InternalServerError, "生成概览数据失败", oException.Message);
             }
+        });
+
+        oApp.MapPost("/api/admin/login", async oContext =>
+        {
+            oContext.Response.Headers["Cache-Control"] = "no-store";
+            if (oContext.Request.ContentLength is > MaxJsonBodyBytes)
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status413PayloadTooLarge, "请求内容过大");
+                return;
+            }
+
+            AdminLoginRequest? oRequest;
+            try
+            {
+                oRequest = await JsonSerializer.DeserializeAsync(
+                    oContext.Request.Body,
+                    DashboardJsonContext.Default.AdminLoginRequest,
+                    oContext.RequestAborted);
+            }
+            catch (JsonException oException)
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, "请求 JSON 无效", oException.Message);
+                return;
+            }
+
+            string sPassword = oRequest?.Password ?? string.Empty;
+            if (sPassword.Length == 0 || sPassword.Length > 256)
+            {
+                await WriteJsonAsync(
+                    oContext,
+                    new AdminLoginResponse { Success = false, Message = "管理员密码错误", AdminMode = false },
+                    DashboardJsonContext.Default.AdminLoginResponse,
+                    StatusCodes.Status401Unauthorized);
+                return;
+            }
+
+            string sIp = GetClientIp(oContext);
+            AdminLoginStatus eStatus = oAdminAuthService.TryLogin(sPassword, sIp, out string? sToken);
+            if (eStatus == AdminLoginStatus.TooManyAttempts)
+            {
+                oContext.Response.Headers["Retry-After"] = "60";
+                await WriteJsonAsync(
+                    oContext,
+                    new AdminLoginResponse { Success = false, Message = "尝试次数过多，请 1 分钟后再试", AdminMode = false },
+                    DashboardJsonContext.Default.AdminLoginResponse,
+                    StatusCodes.Status429TooManyRequests);
+                return;
+            }
+
+            if (eStatus != AdminLoginStatus.Success || string.IsNullOrWhiteSpace(sToken))
+            {
+                oLogger.Warn($"IP {sIp} 管理员模式登录失败");
+                await WriteJsonAsync(
+                    oContext,
+                    new AdminLoginResponse { Success = false, Message = "管理员密码错误", AdminMode = false },
+                    DashboardJsonContext.Default.AdminLoginResponse,
+                    StatusCodes.Status401Unauthorized);
+                return;
+            }
+
+            oContext.Response.Cookies.Append(
+                AdminAuthService.CookieName,
+                sToken,
+                new CookieOptions
+                {
+                    HttpOnly = true,
+                    Secure = oContext.Request.IsHttps,
+                    SameSite = SameSiteMode.Strict,
+                    Path = "/",
+                    MaxAge = AdminAuthService.SessionLifetime
+                });
+
+            oLogger.Info($"IP {sIp} 已进入管理员模式");
+            await WriteJsonAsync(
+                oContext,
+                new AdminLoginResponse { Success = true, Message = "已进入管理员模式", AdminMode = true },
+                DashboardJsonContext.Default.AdminLoginResponse);
+        });
+
+        oApp.MapPost("/api/admin/logout", async oContext =>
+        {
+            oContext.Response.Headers["Cache-Control"] = "no-store";
+            string sToken = oAdminAuthService.GetCookieToken(oContext);
+            oAdminAuthService.RevokeSession(sToken);
+            oContext.Response.Cookies.Delete(
+                AdminAuthService.CookieName,
+                new CookieOptions
+                {
+                    Secure = oContext.Request.IsHttps,
+                    SameSite = SameSiteMode.Strict,
+                    Path = "/"
+                });
+
+            await WriteJsonAsync(
+                oContext,
+                new AdminLoginResponse { Success = true, Message = "已退出管理员模式", AdminMode = false },
+                DashboardJsonContext.Default.AdminLoginResponse);
         });
 
         oApp.MapGet("/api/history", async oContext =>
@@ -148,7 +247,7 @@ public static class ApiEndpoints
 
         oApp.MapGet("/api/tools", async oContext =>
         {
-            ToolsDto oDto = DtoFactory.BuildTools(oConfigService.Current, oIcons);
+            ToolsDto oDto = DtoFactory.BuildTools(oConfigService.Current, oIcons, oAdminAuthService.IsAdmin(oContext));
             await WriteJsonAsync(oContext, oDto, DashboardJsonContext.Default.ToolsDto);
         });
 
@@ -175,13 +274,23 @@ public static class ApiEndpoints
             }
 
             MaintenanceToolConfig oTool = oConfigSnapshot.Config.MaintenanceTools[iToolIndex];
+            if (oTool.IsAdminOnly && !oAdminAuthService.IsAdmin(oContext))
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status403Forbidden, "该工具仅管理员模式可用，请先输入管理员密码");
+                return;
+            }
+
             if (oTool.Commands.Count == 0)
             {
                 await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, "该工具没有配置可执行指令");
                 return;
             }
 
-            if (!oRateLimiter.TryAcquire(sIp, oConfigSnapshot.Config.TrafficControl))
+            int iTrafficLimit = oTool.TrafficControlOverride > 0
+                ? oTool.TrafficControlOverride
+                : oConfigSnapshot.Config.TrafficControl;
+            string? sTrafficScope = oTool.TrafficControlOverride > 0 ? $"tool:{iToolIndex}" : null;
+            if (!oRateLimiter.TryAcquire(sIp, iTrafficLimit, sTrafficScope))
             {
                 oLogger.Warn($"IP {sIp} 触发流量控制，已拒绝工具“{oTool.Name}”的请求");
                 oContext.Response.Headers["Retry-After"] = "1";
@@ -363,6 +472,66 @@ public static class ApiEndpoints
             }
 
             MountOutcome oOutcome = await oMountService.MountAsync(oRequest.Device, oRequest.MountName, CancellationToken.None);
+            SimpleResultDto oDto = new()
+            {
+                Success = oOutcome.Success,
+                Message = oOutcome.Message,
+                Detail = oOutcome.Output,
+                MountPoint = oOutcome.MountPoint
+            };
+
+            await WriteJsonAsync(oContext, oDto, DashboardJsonContext.Default.SimpleResultDto);
+        });
+
+        oApp.MapPost("/api/disks/unmount", async oContext =>
+        {
+            if (!oAdminAuthService.IsAdmin(oContext))
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status403Forbidden, "卸载磁盘需要管理员模式，请先输入管理员密码");
+                return;
+            }
+
+            string sIp = GetClientIp(oContext);
+            if (oContext.Request.ContentLength is > MaxJsonBodyBytes)
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status413PayloadTooLarge, "请求内容过大");
+                return;
+            }
+
+            ConfigSnapshot oConfigSnapshot = oConfigService.Current;
+            if (!oRateLimiter.TryAcquire(sIp, oConfigSnapshot.Config.TrafficControl, "unmount"))
+            {
+                oLogger.Warn($"IP {sIp} 触发流量控制，已拒绝卸载请求");
+                oContext.Response.Headers["Retry-After"] = "1";
+                await WriteErrorAsync(oContext, StatusCodes.Status429TooManyRequests, "请求过于频繁，请稍后重试");
+                return;
+            }
+
+            DiskDetailRequest? oRequest;
+            try
+            {
+                oRequest = await JsonSerializer.DeserializeAsync(
+                    oContext.Request.Body,
+                    DashboardJsonContext.Default.DiskDetailRequest,
+                    oContext.RequestAborted);
+            }
+            catch (JsonException oException)
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, "请求 JSON 无效", oException.Message);
+                return;
+            }
+
+            if (oRequest == null || string.IsNullOrWhiteSpace(oRequest.MountPoint))
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, "缺少挂载点信息");
+                return;
+            }
+
+            MountOutcome oOutcome = await oMountService.UnmountAsync(
+                oRequest.Device,
+                oRequest.MountPoint,
+                CancellationToken.None);
+
             SimpleResultDto oDto = new()
             {
                 Success = oOutcome.Success,

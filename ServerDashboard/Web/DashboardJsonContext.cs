@@ -117,6 +117,7 @@ public sealed class ConfigSummaryDto
 public sealed class OverviewDto
 {
     public DateTimeOffset ServerTime { get; set; }
+    public bool AdminMode { get; set; }
     public HostDto Host { get; set; } = new();
     public CpuDto Cpu { get; set; } = new();
     public MemoryDto Memory { get; set; } = new();
@@ -139,6 +140,7 @@ public sealed class ToolDto
     public string Name { get; set; } = string.Empty;
     public string IconUrl { get; set; } = string.Empty;
     public string PromptType { get; set; } = "IsSuccess";
+    public bool IsAdminOnly { get; set; }
     public List<WidgetDto> Widgets { get; set; } = new();
 }
 
@@ -176,6 +178,18 @@ public sealed class MountRequest
     public string? MountName { get; set; }
 }
 
+public sealed class AdminLoginRequest
+{
+    public string Password { get; set; } = string.Empty;
+}
+
+public sealed class AdminLoginResponse
+{
+    public bool Success { get; set; }
+    public string Message { get; set; } = string.Empty;
+    public bool AdminMode { get; set; }
+}
+
 public sealed class SimpleResultDto
 {
     public bool Success { get; set; }
@@ -211,6 +225,8 @@ public sealed class HealthDto
 [JsonSerializable(typeof(ExecuteRequest))]
 [JsonSerializable(typeof(ExecuteResponse))]
 [JsonSerializable(typeof(MountRequest))]
+[JsonSerializable(typeof(AdminLoginRequest))]
+[JsonSerializable(typeof(AdminLoginResponse))]
 [JsonSerializable(typeof(SimpleResultDto))]
 [JsonSerializable(typeof(ErrorDto))]
 [JsonSerializable(typeof(HealthDto))]

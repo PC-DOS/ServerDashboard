@@ -14,7 +14,8 @@ public static class DtoFactory
         MetricsProvider oMetrics,
         IconProvider oIcons,
         int iPort,
-        int iReloadIntervalSeconds)
+        int iReloadIntervalSeconds,
+        bool bAdminMode)
     {
         List<MetricSample> lstSamples = oState.GetSamples();
         MetricSample oLatest = oLatestSample(lstSamples);
@@ -23,6 +24,7 @@ public static class DtoFactory
         OverviewDto oDto = new()
         {
             ServerTime = DateTimeOffset.Now,
+            AdminMode = bAdminMode,
             SampleIntervalSeconds = MetricsSampler.SampleIntervalSeconds,
             Config = new ConfigSummaryDto
             {
@@ -217,7 +219,7 @@ public static class DtoFactory
             : new MetricSample { Timestamp = DateTimeOffset.Now };
     }
 
-    public static ToolsDto BuildTools(ConfigSnapshot oConfigSnapshot, IconProvider oIcons)
+    public static ToolsDto BuildTools(ConfigSnapshot oConfigSnapshot, IconProvider oIcons, bool bAdminMode)
     {
         ToolsDto oDto = new()
         {
@@ -228,12 +230,18 @@ public static class DtoFactory
         for (int i = 0; i < oConfigSnapshot.Config.MaintenanceTools.Count; i++)
         {
             MaintenanceToolConfig oTool = oConfigSnapshot.Config.MaintenanceTools[i];
+            if (oTool.IsAdminOnly && !bAdminMode)
+            {
+                continue;
+            }
+
             oDto.Tools.Add(new ToolDto
             {
                 Index = i,
                 Name = oTool.Name,
                 IconUrl = oIcons.GetIconUrl(oTool.Icon),
                 PromptType = oTool.ResultPromptType,
+                IsAdminOnly = oTool.IsAdminOnly,
                 Widgets = oTool.Widgets.Select(oWidget => new WidgetDto
                 {
                     Type = oWidget.Type,

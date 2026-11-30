@@ -144,6 +144,99 @@ public sealed class MountService
         };
     }
 
+    public async Task<MountOutcome> UnmountAsync(string sDevice, string sMountPoint, CancellationToken oCancellationToken = default)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return Error("卸载功能仅在 Linux 环境下可用。");
+        }
+
+        if (!PrivilegeCheck.IsElevated())
+        {
+            return Error("卸载操作需要 root 权限，请以 root 或通过 systemd 服务运行程序。");
+        }
+
+        string sNormalizedDevice = (sDevice ?? string.Empty).Trim();
+        string sTarget = (sMountPoint ?? string.Empty).Trim();
+        if (sTarget.Length > 1)
+        {
+            sTarget = sTarget.TrimEnd('/');
+        }
+
+        if (sTarget.Length == 0 ||
+            !sTarget.StartsWith("/", StringComparison.Ordinal) ||
+            sTarget.Contains("..", StringComparison.Ordinal) ||
+            sTarget.Length > 512)
+        {
+            return Error("挂载点路径不合法。");
+        }
+
+        if (IsProtectedMountPoint(sTarget))
+        {
+            return Error($"挂载点 {sTarget} 是关键系统挂载点，禁止通过面板卸载。");
+        }
+
+        DiskSnapshot oSnapshot = oDiskService.GetSnapshot(bForceRefresh: true);
+        MountedVolume? oVolume = oSnapshot.Volumes.FirstOrDefault(o =>
+            string.Equals(o.MountPoint, sTarget, StringComparison.Ordinal));
+        if (oVolume == null)
+        {
+            return Error("该挂载点不在当前已挂载卷列表中，可能已被卸载或已移除。");
+        }
+
+        if (!string.IsNullOrWhiteSpace(sNormalizedDevice) &&
+            !string.Equals(oVolume.Device, sNormalizedDevice, StringComparison.Ordinal))
+        {
+            return Error("设备与挂载点不匹配，已拒绝卸载请求。");
+        }
+
+        if (!IsAlreadyMounted(sTarget))
+        {
+            return Error($"挂载点 {sTarget} 当前未挂载。");
+        }
+
+        string sUmountExecutable = File.Exists("/bin/umount")
+            ? "/bin/umount"
+            : File.Exists("/usr/bin/umount")
+                ? "/usr/bin/umount"
+                : "umount";
+
+        oLogger.Info($"尝试卸载挂载点 {sTarget}（设备 {oVolume.Device}）");
+        CommandResult oResult = await oCommandRunner
+            .RunDirectAsync(sUmountExecutable, new[] { sTarget }, oCancellationToken)
+            .ConfigureAwait(false);
+
+        if (!oResult.Success)
+        {
+            string sErrorMessage = string.IsNullOrWhiteSpace(oResult.Output)
+                ? $"umount 退出码 {oResult.ExitCode}"
+                : oResult.Output;
+            oLogger.Warn($"卸载 {sTarget} 失败：{sErrorMessage}");
+            return new MountOutcome
+            {
+                Success = false,
+                Message = "卸载失败。",
+                Output = sErrorMessage,
+                MountPoint = sTarget
+            };
+        }
+
+        oDiskService.Invalidate();
+        oLogger.Info($"卸载成功：{sTarget}");
+        return new MountOutcome
+        {
+            Success = true,
+            Message = $"已成功卸载 {sTarget}",
+            Output = string.IsNullOrWhiteSpace(oResult.Output) ? null : oResult.Output,
+            MountPoint = sTarget
+        };
+    }
+
+    private static bool IsProtectedMountPoint(string sMountPoint)
+    {
+        return sMountPoint is "/" or "/boot" or "/boot/efi" or "/proc" or "/sys" or "/dev";
+    }
+
     private static bool IsAlreadyMounted(string sTarget)
     {
         try

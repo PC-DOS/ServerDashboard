@@ -16,7 +16,7 @@ public sealed class RateLimiter
     private DateTimeOffset tsLastCleanup = DateTimeOffset.UtcNow;
     private int iCallCounter;
 
-    public bool TryAcquire(string sIpAddress, int iLimitPerSecond)
+    public bool TryAcquire(string sIpAddress, int iLimitPerSecond, string? sScope = null)
     {
         if (iLimitPerSecond <= 0)
         {
@@ -25,6 +25,10 @@ public sealed class RateLimiter
 
         DateTimeOffset tsNow = DateTimeOffset.UtcNow;
         string sKey = string.IsNullOrWhiteSpace(sIpAddress) ? "unknown" : sIpAddress;
+        if (!string.IsNullOrWhiteSpace(sScope))
+        {
+            sKey += "|" + sScope;
+        }
 
         lock (oLock)
         {

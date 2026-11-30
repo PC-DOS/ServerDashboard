@@ -33,10 +33,13 @@
         overview: null,
         history: null,
         range: '10m',
+        adminMode: false,
+        adminLoginInFlight: false,
         historyInFlight: false,
         historyPending: false,
         historyTimer: null,
         tools: [],
+        toolsRequestSeq: 0,
         disks: null,
         configVersion: -1,
         toolsVersion: -1,
@@ -261,8 +264,10 @@
         const pad = { left: 2, right: 2, top: 10, bottom: 8 };
         const plotWidth = width - pad.left - pad.right;
         const plotHeight = height - pad.top - pad.bottom;
-        const normalizedSeries = (series || []).map((item) => ({
-            color: item.color,
+        const normalizedSeries = (series || []).map((item, seriesIndex) => ({
+            name: item.name || `系列 ${seriesIndex + 1}`,
+            color: item.color || '#0070C0',
+            format: item.format || (options && options.percent ? 'percent' : 'number'),
             areaOpacity: Number.isFinite(item.areaOpacity) ? item.areaOpacity : 0.1,
             points: (item.points || [])
                 .map((point) => ({
@@ -272,7 +277,16 @@
                 .filter((point) => Number.isFinite(point.value))
         }));
 
+        const allValues = normalizedSeries.flatMap((item) => item.points.map((point) => point.value));
         const drawable = normalizedSeries.some((item) => item.points.length > 0);
+        const maxValue = options && options.percent
+            ? 100
+            : allValues.length > 0
+                ? niceMax(Math.max(...allValues) * 1.08)
+                : options && options.axisKind === 'temperature' ? 100 : 1;
+
+        updateChartAxis(svg, maxValue, options, height, pad, plotHeight);
+
         let grid = '';
         for (let index = 0; index <= 4; index++) {
             const y = pad.top + (plotHeight * index) / 4;
@@ -282,11 +296,11 @@
 
         if (!drawable) {
             svg.innerHTML = `${grid}<text class="chart-empty-label" x="${width / 2}" y="${height / 2 + 4}">${escapeHtml((options && options.emptyText) || '等待采样数据…')}</text>`;
+            svg.__chartData = { series: [], width, spanMs: 0 };
+            ensureChartInteraction(svg);
             return;
         }
 
-        const allValues = normalizedSeries.flatMap((item) => item.points.map((point) => point.value));
-        const maxValue = options && options.percent ? 100 : niceMax(Math.max(...allValues) * 1.08);
         const maxLength = Math.max(...normalizedSeries.map((item) => item.points.length), 1);
         const stepX = maxLength > 1 ? plotWidth / (maxLength - 1) : 0;
 
@@ -309,31 +323,258 @@
         }
 
         let paths = '';
-        normalizedSeries.forEach((item) => {
+        const renderedSeries = normalizedSeries.map((item) => {
             if (item.points.length === 0) {
-                return;
+                return { name: item.name, color: item.color, format: item.format, points: [] };
             }
 
-            const coordinates = item.points.map((point, pointIndex) => {
+            const lstPoints = item.points.map((point, pointIndex) => {
                 const x = Number.isFinite(dDomainFrom) && Number.isFinite(dDomainTo) && Number.isFinite(point.time)
                     ? pad.left + clamp((point.time - dDomainFrom) / (dDomainTo - dDomainFrom), 0, 1) * plotWidth
                     : maxLength === 1 ? pad.left + plotWidth / 2 : pad.left + stepX * pointIndex;
                 const value = clamp(Number(point.value), 0, maxValue);
                 const y = pad.top + plotHeight - (value / maxValue) * plotHeight;
-                return [x, y];
+                return { value: point.value, time: point.time, x, y };
             });
 
-            const line = coordinates.map((coordinate, index) => `${index === 0 ? 'M' : 'L'}${coordinate[0].toFixed(1)} ${coordinate[1].toFixed(1)}`).join(' ');
-            const last = coordinates[coordinates.length - 1];
-            const first = coordinates[0];
+            const line = lstPoints.map((point, index) => `${index === 0 ? 'M' : 'L'}${point.x.toFixed(1)} ${point.y.toFixed(1)}`).join(' ');
+            const last = lstPoints[lstPoints.length - 1];
+            const first = lstPoints[0];
             if (item.areaOpacity > 0) {
-                paths += `<path d="${line} L ${last[0].toFixed(1)} ${(pad.top + plotHeight).toFixed(1)} L ${first[0].toFixed(1)} ${(pad.top + plotHeight).toFixed(1)} Z" fill="${item.color}" fill-opacity="${item.areaOpacity}" stroke="none"></path>`;
+                paths += `<path d="${line} L ${last.x.toFixed(1)} ${(pad.top + plotHeight).toFixed(1)} L ${first.x.toFixed(1)} ${(pad.top + plotHeight).toFixed(1)} Z" fill="${item.color}" fill-opacity="${item.areaOpacity}" stroke="none"></path>`;
             }
 
             paths += `<path d="${line}" fill="none" stroke="${item.color}" stroke-width="2" stroke-linejoin="miter" stroke-linecap="butt" vector-effect="non-scaling-stroke"></path>`;
+            return { name: item.name, color: item.color, format: item.format, points: lstPoints };
         });
 
         svg.innerHTML = `${grid}${paths}`;
+        svg.__chartData = {
+            series: renderedSeries,
+            width,
+            spanMs: Number.isFinite(dDomainFrom) && Number.isFinite(dDomainTo) ? dDomainTo - dDomainFrom : 0
+        };
+        ensureChartInteraction(svg);
+    }
+
+    function formatAxisValue(value, axisKind) {
+        if (axisKind === 'percent') {
+            return `${Math.round(value)}%`;
+        }
+
+        if (axisKind === 'temperature') {
+            return `${Math.round(value)}°`;
+        }
+
+        if (axisKind === 'rate') {
+            return `${formatBytes(value)}/s`;
+        }
+
+        if (!Number.isFinite(value)) {
+            return '—';
+        }
+
+        if (Math.abs(value) >= 1000) {
+            return value.toFixed(0);
+        }
+
+        return value.toFixed(value >= 10 ? 0 : 1);
+    }
+
+    function updateChartAxis(svg, maxValue, options, height, pad, plotHeight) {
+        const container = svg.parentElement;
+        if (!container) {
+            return;
+        }
+
+        let axis = container.querySelector('.chart-axis');
+        if (!axis) {
+            axis = document.createElement('div');
+            axis.className = 'chart-axis';
+            axis.setAttribute('aria-hidden', 'true');
+            container.appendChild(axis);
+        }
+
+        axis.innerHTML = '';
+        const axisKind = (options && options.axisKind) || (options && options.percent ? 'percent' : 'number');
+        for (let index = 0; index <= 4; index++) {
+            const y = pad.top + (plotHeight * index) / 4;
+            const value = maxValue * (1 - index / 4);
+            const label = document.createElement('span');
+            label.textContent = formatAxisValue(value, axisKind);
+            label.style.top = `${clamp((y / height) * 100, 0, 100).toFixed(2)}%`;
+            axis.appendChild(label);
+        }
+    }
+
+    function ensureChartInteraction(svg) {
+        if (svg.__chartBound) {
+            return;
+        }
+
+        svg.__chartBound = true;
+        const container = svg.parentElement;
+        if (!container) {
+            return;
+        }
+
+        let cursor = container.querySelector('.chart-cursor');
+        if (!cursor) {
+            cursor = document.createElement('div');
+            cursor.className = 'chart-cursor';
+            cursor.hidden = true;
+            container.appendChild(cursor);
+        }
+
+        let tooltip = container.querySelector('.chart-tooltip');
+        if (!tooltip) {
+            tooltip = document.createElement('div');
+            tooltip.className = 'chart-tooltip';
+            tooltip.hidden = true;
+            container.appendChild(tooltip);
+        }
+
+        const hide = () => {
+            tooltip.hidden = true;
+            cursor.hidden = true;
+        };
+
+        svg.__chartHideTooltip = hide;
+
+        svg.addEventListener('pointermove', (event) => {
+            const data = svg.__chartData;
+            if (!data || !data.series || data.series.length === 0) {
+                hide();
+                return;
+            }
+
+            const rect = svg.getBoundingClientRect();
+            if (rect.width <= 0) {
+                hide();
+                return;
+            }
+
+            const x = ((event.clientX - rect.left) / rect.width) * data.width;
+            const lstRows = [];
+            let dBestTime = Number.NaN;
+            let dBestDistance = Number.POSITIVE_INFINITY;
+
+            data.series.forEach((oSeries) => {
+                let oBest = null;
+                let dBestSeriesDistance = Number.POSITIVE_INFINITY;
+                oSeries.points.forEach((oPoint) => {
+                    const dDistance = Math.abs(oPoint.x - x);
+                    if (dDistance < dBestSeriesDistance) {
+                        dBestSeriesDistance = dDistance;
+                        oBest = oPoint;
+                    }
+                });
+
+                if (oBest) {
+                    lstRows.push({
+                        name: oSeries.name,
+                        color: oSeries.color,
+                        format: oSeries.format,
+                        value: oBest.value,
+                        time: oBest.time
+                    });
+
+                    if (dBestSeriesDistance < dBestDistance) {
+                        dBestDistance = dBestSeriesDistance;
+                        dBestTime = oBest.time;
+                    }
+                }
+            });
+
+            if (lstRows.length === 0) {
+                hide();
+                return;
+            }
+
+            tooltip.innerHTML = '';
+            if (Number.isFinite(dBestTime)) {
+                const time = document.createElement('div');
+                time.className = 'chart-tooltip-time';
+                time.textContent = formatTooltipTime(dBestTime, data.spanMs);
+                tooltip.appendChild(time);
+            }
+
+            lstRows.forEach((oRow) => {
+                const row = document.createElement('div');
+                row.className = 'chart-tooltip-row';
+                const dot = document.createElement('i');
+                dot.className = 'chart-tooltip-dot';
+                dot.style.background = oRow.color;
+                const label = document.createElement('span');
+                label.textContent = oRow.name;
+                const value = document.createElement('strong');
+                value.textContent = formatSeriesValue(oRow.value, oRow.format);
+                row.append(dot, label, value);
+                tooltip.appendChild(row);
+            });
+
+            const containerRect = container.getBoundingClientRect();
+            const dPointerX = event.clientX - containerRect.left;
+            const dPointerY = event.clientY - containerRect.top;
+
+            tooltip.style.left = '0px';
+            tooltip.style.top = '0px';
+            tooltip.hidden = false;
+            const dTooltipWidth = tooltip.offsetWidth;
+            const dTooltipHeight = tooltip.offsetHeight;
+            let dLeft = dPointerX + 14;
+            if (dLeft + dTooltipWidth > container.clientWidth - 4) {
+                dLeft = dPointerX - dTooltipWidth - 14;
+            }
+
+            let dTop = dPointerY - dTooltipHeight - 12;
+            if (dTop < 4) {
+                dTop = dPointerY + 16;
+            }
+
+            tooltip.style.left = `${clamp(dLeft, 4, Math.max(4, container.clientWidth - dTooltipWidth - 4)).toFixed(0)}px`;
+            tooltip.style.top = `${clamp(dTop, 4, Math.max(4, container.clientHeight - dTooltipHeight - 4)).toFixed(0)}px`;
+
+            cursor.style.left = `${dPointerX.toFixed(0)}px`;
+            cursor.hidden = false;
+        });
+
+        svg.addEventListener('pointerleave', hide);
+    }
+
+    function formatSeriesValue(value, format) {
+        if (format === 'percent') {
+            return formatPercent(value);
+        }
+
+        if (format === 'rate') {
+            return formatRate(value);
+        }
+
+        if (format === 'temperature') {
+            return formatTemperature(value);
+        }
+
+        if (!Number.isFinite(value)) {
+            return '—';
+        }
+
+        return Number(value).toFixed(2);
+    }
+
+    function formatTooltipTime(value, spanMs) {
+        const date = new Date(value);
+        if (Number.isNaN(date.getTime())) {
+            return '—';
+        }
+
+        const sDate = spanMs > 12 * 3600 * 1000
+            ? `${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} `
+            : '';
+        const sTime = spanMs > 3600 * 1000
+            ? `${pad2(date.getHours())}:${pad2(date.getMinutes())}`
+            : `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+        return `${sDate}${sTime}`;
     }
 
     function setGauge(ring, textElement, value, circumference = 402.12) {
@@ -444,6 +685,122 @@
         }
     }
 
+    /* ------------------------------------------------------------ admin mode */
+
+    function applyAdminMode(bAdminMode, bRefresh = true) {
+        const bChanged = state.adminMode !== bAdminMode;
+        state.adminMode = bAdminMode;
+
+        const label = $('adminStateLabel');
+        const loginForm = $('adminLoginForm');
+        const activePanel = $('adminActivePanel');
+        if (label) {
+            label.textContent = bAdminMode ? '已启用' : '未启用';
+        }
+        if (loginForm) {
+            loginForm.hidden = bAdminMode;
+        }
+        if (activePanel) {
+            activePanel.hidden = !bAdminMode;
+        }
+
+        if (bChanged && bRefresh) {
+            fetchTools();
+            if (state.page === 'disks') {
+                fetchDisks();
+            }
+        }
+    }
+
+    async function loginAdmin() {
+        if (state.adminLoginInFlight) {
+            return;
+        }
+
+        const input = $('adminPassword');
+        const button = $('adminLoginButton');
+        const password = input ? input.value : '';
+        if (!password) {
+            toast('请输入管理员密码', 'warning');
+            if (input) {
+                input.focus();
+            }
+            return;
+        }
+
+        state.adminLoginInFlight = true;
+        if (button) {
+            button.disabled = true;
+        }
+
+        try {
+            const result = await requestJson('/api/admin/login', {
+                method: 'POST',
+                body: JSON.stringify({ Password: password })
+            });
+
+            if (input) {
+                input.value = '';
+            }
+
+            if (result && result.Success) {
+                applyAdminMode(true);
+                fetchOverview();
+                toast('已进入管理员模式', 'success');
+            } else {
+                toast((result && result.Message) || '管理员密码错误', 'error');
+            }
+        } catch (error) {
+            toast(error.message || '管理员登录失败', 'error');
+        } finally {
+            state.adminLoginInFlight = false;
+            if (button) {
+                button.disabled = false;
+            }
+        }
+    }
+
+    async function logoutAdmin() {
+        if (state.adminLoginInFlight) {
+            return;
+        }
+
+        state.adminLoginInFlight = true;
+        try {
+            await requestJson('/api/admin/logout', {
+                method: 'POST',
+                body: '{}'
+            });
+            applyAdminMode(false);
+            fetchOverview();
+            toast('已退出管理员模式', 'info');
+        } catch (error) {
+            toast(error.message || '退出管理员模式失败', 'error');
+        } finally {
+            state.adminLoginInFlight = false;
+        }
+    }
+
+    function wireAdminControls() {
+        const button = $('adminLoginButton');
+        const input = $('adminPassword');
+        const logout = $('adminLogoutButton');
+        if (button) {
+            button.addEventListener('click', loginAdmin);
+        }
+        if (input) {
+            input.addEventListener('keydown', (event) => {
+                if (event.key === 'Enter') {
+                    event.preventDefault();
+                    loginAdmin();
+                }
+            });
+        }
+        if (logout) {
+            logout.addEventListener('click', logoutAdmin);
+        }
+    }
+
     /* ------------------------------------------------------------ overview */
 
     async function fetchOverview() {
@@ -486,6 +843,7 @@
 
     function renderOverview(data) {
         applyConfig(data.Config);
+        applyAdminMode(Boolean(data.AdminMode));
 
         const host = data.Host || {};
         setText('hostName', host.HostName || '—');
@@ -585,16 +943,18 @@
         const tsTo = new Date(oHistory.To).getTime();
         const sRangeText = formatRangeSpan(oHistory.From, oHistory.To);
 
-        renderChart($('cpuChart'), [{ points: oHistory.Cpu, color: '#0070C0' }], {
+        renderChart($('cpuChart'), [{ name: 'CPU', format: 'percent', points: oHistory.Cpu, color: '#0070C0' }], {
             percent: true,
+            axisKind: 'percent',
             chartId: 'cpu',
             from: tsFrom,
             to: tsTo
         });
         setText('cpuRange', sRangeText);
 
-        renderChart($('memChart'), [{ points: oHistory.Memory, color: '#0070C0' }], {
+        renderChart($('memChart'), [{ name: '内存', format: 'percent', points: oHistory.Memory, color: '#0070C0' }], {
             percent: true,
+            axisKind: 'percent',
             chartId: 'memory',
             from: tsFrom,
             to: tsTo
@@ -604,15 +964,20 @@
         const lstNetworkHistory = oHistory.Network || [];
         renderChart($('netChart'), [
             {
+                name: '接收',
+                format: 'rate',
                 points: lstNetworkHistory.map((point) => ({ t: point.T, v: point.Rx })),
                 color: '#0070C0'
             },
             {
+                name: '发送',
+                format: 'rate',
                 points: lstNetworkHistory.map((point) => ({ t: point.T, v: point.Tx })),
                 color: '#008272'
             }
         ], {
             percent: false,
+            axisKind: 'rate',
             chartId: 'network',
             from: tsFrom,
             to: tsTo
@@ -624,13 +989,21 @@
 
         const lstTemperatureSeries = [];
         if ((oHistory.CpuTemperature || []).length > 0) {
-            lstTemperatureSeries.push({ points: oHistory.CpuTemperature, color: TEMPERATURE_COLORS[0], areaOpacity: 0 });
+            lstTemperatureSeries.push({
+                name: 'CPU',
+                format: 'temperature',
+                points: oHistory.CpuTemperature,
+                color: TEMPERATURE_COLORS[0],
+                areaOpacity: 0
+            });
         }
 
         (state.overview.Gpus || []).forEach((gpu, index) => {
             const oGpuHistory = (oHistory.Gpus || []).find((item) => item.Id === gpu.Id);
             if (oGpuHistory && (oGpuHistory.Temperature || []).length > 0) {
                 lstTemperatureSeries.push({
+                    name: `GPU ${index + 1}`,
+                    format: 'temperature',
                     points: oGpuHistory.Temperature,
                     color: TEMPERATURE_COLORS[(index + 1) % TEMPERATURE_COLORS.length],
                     areaOpacity: 0
@@ -640,6 +1013,7 @@
 
         renderChart($('tempChart'), lstTemperatureSeries, {
             percent: false,
+            axisKind: 'temperature',
             chartId: 'temperature',
             from: tsFrom,
             to: tsTo,
@@ -926,9 +1300,9 @@
 
             setTextElement(refs.range, oHistory ? formatRangeSpan(oHistory.From, oHistory.To) : formatRange(lstUsage));
             renderChart(refs.chart, [
-                { points: lstUsage, color: '#0070C0' },
-                { points: lstVram, color: '#008272' }
-            ], { percent: true, chartId: panel.dataset.chartId, from: tsFrom, to: tsTo });
+                { name: 'GPU 利用率', format: 'percent', points: lstUsage, color: '#0070C0' },
+                { name: '显存占用', format: 'percent', points: lstVram, color: '#008272' }
+            ], { percent: true, axisKind: 'percent', chartId: panel.dataset.chartId, from: tsFrom, to: tsTo });
         });
     }
 
@@ -1003,6 +1377,14 @@
         const badge = driveBadge(volume);
         const usage = Number.isFinite(volume.UsagePercent) ? clamp(volume.UsagePercent, 0, 100) : 0;
         const usageClass = usage >= 90 ? ' is-critical' : usage >= 75 ? ' is-warn' : '';
+        const bCanUnmount = Boolean(
+            state.adminMode &&
+            state.disks &&
+            state.disks.IsLinux &&
+            state.disks.IsElevated &&
+            volume.MountPoint &&
+            !isProtectedMountPoint(volume.MountPoint)
+        );
         card.innerHTML = `
             <div class="volume-top">
                 <span class="volume-badge${volume.FsType === 'btrfs' || volume.FsType === 'xfs' ? ' is-teal' : ''}">${escapeHtml(badge)}</span>
@@ -1020,18 +1402,86 @@
             <div class="usage-bar${usageClass}"><i style="width:${Math.max(usage, 0.6).toFixed(2)}%"></i></div>
             <div class="volume-foot">
                 <span>已用 <strong>${formatBytes(volume.UsedBytes)}</strong> / ${formatBytes(volume.TotalBytes)}</span>
-                <span class="volume-detail">详情 ›</span>
+                <span class="volume-foot-actions">
+                    ${bCanUnmount ? '<button class="btn-mini danger volume-unmount" type="button">卸载</button>' : ''}
+                    <span class="volume-detail">详情 ›</span>
+                </span>
             </div>
         `;
         const openDetail = () => openDiskDetail(volume);
         card.addEventListener('click', openDetail);
         card.addEventListener('keydown', (event) => {
+            if (event.target instanceof HTMLElement && event.target.closest('button')) {
+                return;
+            }
+
             if (event.key === 'Enter' || event.key === ' ') {
                 event.preventDefault();
                 openDetail();
             }
         });
+
+        const unmountButton = card.querySelector('.volume-unmount');
+        if (unmountButton) {
+            unmountButton.addEventListener('click', (event) => {
+                event.stopPropagation();
+                unmountVolume(volume, unmountButton);
+            });
+            unmountButton.addEventListener('keydown', (event) => event.stopPropagation());
+        }
+
         return card;
+    }
+
+    function isProtectedMountPoint(sMountPoint) {
+        return ['/', '/boot', '/boot/efi', '/proc', '/sys', '/dev'].includes(sMountPoint);
+    }
+
+    async function unmountVolume(volume, button) {
+        const sMountPoint = volume.MountPoint || '';
+        if (!sMountPoint) {
+            return;
+        }
+
+        if (!window.confirm(`确定要卸载 ${sMountPoint}（${volume.Device || '未知设备'}）吗？\n请确认该磁盘当前没有被业务占用。`)) {
+            return;
+        }
+
+        if (button) {
+            button.disabled = true;
+            button.textContent = '卸载中…';
+        }
+
+        try {
+            const result = await requestJson('/api/disks/unmount', {
+                method: 'POST',
+                body: JSON.stringify({ Device: volume.Device, MountPoint: sMountPoint })
+            });
+
+            if (result && result.Success) {
+                toast(result.Message || '卸载成功', 'success');
+                fetchDisks(true);
+            } else {
+                toast((result && result.Message) || '卸载失败', 'error');
+                if (button) {
+                    button.disabled = false;
+                    button.textContent = '卸载';
+                }
+            }
+        } catch (error) {
+            if (error.status === 403) {
+                applyAdminMode(false);
+                fetchOverview();
+                if (state.page === 'disks') {
+                    fetchDisks();
+                }
+            }
+            toast(error.message || '卸载失败', 'error');
+            if (button) {
+                button.disabled = false;
+                button.textContent = '卸载';
+            }
+        }
     }
 
     async function openDiskDetail(volume) {
@@ -1293,8 +1743,13 @@
     /* ------------------------------------------------------------ tools */
 
     async function fetchTools() {
+        const iRequestSeq = ++state.toolsRequestSeq;
         try {
             const data = await requestJson('/api/tools');
+            if (iRequestSeq !== state.toolsRequestSeq) {
+                return;
+            }
+
             state.tools = data.Tools || [];
             state.toolsVersion = data.Version;
             renderTools();
@@ -1328,7 +1783,7 @@
             tile.setAttribute('aria-label', `运行运维工具：${tool.Name}`);
             tile.innerHTML = `
                 <span class="tool-icon"><img src="${escapeHtml(safeIconUrl(tool.IconUrl))}" alt=""></span>
-                <span class="tool-name">${escapeHtml(tool.Name || '未命名工具')}</span>
+                <span class="tool-name">${escapeHtml(tool.Name || '未命名工具')}${tool.IsAdminOnly ? '<span class="tool-admin-badge">ADMIN</span>' : ''}</span>
                 <span class="tool-foot"><span>RUN TOOL</span><span class="tool-arrow">→</span></span>
             `;
             tile.addEventListener('click', () => openToolModal(tool));
@@ -1645,13 +2100,14 @@
         wireNavigation();
         wireModals();
         wireRangeControls();
+        wireAdminControls();
         updateClock();
         window.setInterval(updateClock, 1000);
 
-        renderChart($('cpuChart'), [], { percent: true, chartId: 'cpu' });
-        renderChart($('memChart'), [], { percent: true, chartId: 'memory' });
-        renderChart($('netChart'), [], { percent: false, chartId: 'network' });
-        renderChart($('tempChart'), [], { percent: false, chartId: 'temperature', emptyText: '等待温度数据…' });
+        renderChart($('cpuChart'), [], { percent: true, axisKind: 'percent', chartId: 'cpu' });
+        renderChart($('memChart'), [], { percent: true, axisKind: 'percent', chartId: 'memory' });
+        renderChart($('netChart'), [], { percent: false, axisKind: 'rate', chartId: 'network' });
+        renderChart($('tempChart'), [], { percent: false, axisKind: 'temperature', chartId: 'temperature', emptyText: '等待温度数据…' });
 
         switchPage(currentPageFromHash(), false);
         fetchOverview();
