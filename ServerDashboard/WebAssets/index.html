@@ -64,6 +64,18 @@
                     </div>
                 </div>
 
+                <div class="range-bar" id="rangeBar">
+                    <span class="range-label">历史范围</span>
+                    <div class="range-options" id="rangeOptions">
+                        <button class="range-btn is-active" type="button" data-range="10m">10 分钟</button>
+                        <button class="range-btn" type="button" data-range="1h">1 小时</button>
+                        <button class="range-btn" type="button" data-range="1d">1 天</button>
+                        <button class="range-btn" type="button" data-range="3d">3 天</button>
+                        <button class="range-btn" type="button" data-range="1w">1 周</button>
+                    </div>
+                    <span class="range-status" id="rangeStatus"></span>
+                </div>
+
                 <div class="host-strip">
                     <div class="host-card">
                         <span>主机名称</span>
@@ -113,6 +125,7 @@
                                 <div class="stat-row"><span>逻辑线程</span><strong id="cpuLogical">—</strong></div>
                                 <div class="stat-row"><span>基准频率</span><strong id="cpuFreq">—</strong></div>
                                 <div class="stat-row"><span>处理架构</span><strong id="cpuArch">—</strong></div>
+                                <div class="stat-row"><span>当前温度</span><strong id="cpuTemp">—</strong></div>
                             </div>
                         </div>
                         <div class="chart-meta"><span>占用率历史</span><span id="cpuRange">—</span></div>
@@ -177,6 +190,20 @@
                         </div>
                         <div class="chart chart-network"><svg class="chart-svg" id="netChart" viewBox="0 0 600 160" preserveAspectRatio="none" aria-hidden="true"></svg></div>
                         <div class="chart-meta"><span>吞吐历史</span><span id="netRange">—</span></div>
+                    </article>
+
+                    <article class="panel span-12" id="temperaturePanel">
+                        <div class="panel-head">
+                            <div class="panel-heading">
+                                <span class="eyebrow">THERMAL</span>
+                                <h2>温度历史</h2>
+                                <p class="panel-sub">CPU 与 GPU 温度趋势（摄氏度）</p>
+                            </div>
+                            <div class="legend temp-legend" id="tempLegend"></div>
+                        </div>
+                        <div class="temp-stats" id="tempStats"></div>
+                        <div class="chart chart-temp"><svg class="chart-svg" id="tempChart" viewBox="0 0 600 150" preserveAspectRatio="none" aria-hidden="true"></svg></div>
+                        <div class="chart-meta"><span>温度趋势</span><span id="tempRange">—</span></div>
                     </article>
                 </div>
 
@@ -319,6 +346,46 @@
                 <button class="btn ghost" type="button" id="mountCancel">取消</button>
                 <button class="btn primary" type="button" id="mountSubmit">挂载</button>
             </div>
+        </div>
+    </div>
+</div>
+
+<!-- 磁盘详情弹窗 -->
+<div class="modal-layer" id="diskModal" hidden>
+    <div class="modal modal-disk" role="dialog" aria-modal="true" aria-labelledby="diskDetailTitle">
+        <div class="modal-head">
+            <div class="modal-head-icon modal-head-icon-static">DISK</div>
+            <div class="modal-heading">
+                <span class="eyebrow">STORAGE DETAIL</span>
+                <h3 id="diskDetailTitle">磁盘详细信息</h3>
+            </div>
+            <button class="icon-btn" type="button" id="diskCloseX" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body">
+            <div class="disk-loading" id="diskDetailLoading">正在读取磁盘与 SMART 信息…</div>
+            <div id="diskDetailContent" hidden>
+                <section class="detail-section">
+                    <h4>基础信息</h4>
+                    <div class="detail-grid" id="diskBasicGrid"></div>
+                </section>
+                <section class="detail-section">
+                    <h4>SMART 健康</h4>
+                    <div class="detail-grid" id="diskSmartGrid"></div>
+                    <p class="detail-message" id="diskSmartMessage" hidden></p>
+                    <div class="table-wrap" id="diskAttributeWrap" hidden>
+                        <table class="data-table">
+                            <thead>
+                            <tr><th>ID</th><th>属性</th><th>当前</th><th>最差</th><th>阈值</th><th>原始值</th><th>状态</th></tr>
+                            </thead>
+                            <tbody id="diskAttributes"></tbody>
+                        </table>
+                    </div>
+                </section>
+            </div>
+        </div>
+        <div class="modal-foot">
+            <span class="modal-hint">SMART 信息取决于设备支持情况与运行权限</span>
+            <div class="modal-actions"><button class="btn primary" type="button" id="diskClose">关闭</button></div>
         </div>
     </div>
 </div>

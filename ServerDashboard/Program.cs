@@ -91,6 +91,7 @@ oBuilder.Services.AddSingleton<CommandRunner>();
 oBuilder.Services.AddSingleton<RateLimiter>();
 oBuilder.Services.AddSingleton<DiskService>();
 oBuilder.Services.AddSingleton<MountService>();
+oBuilder.Services.AddSingleton<DiskDetailService>();
 oBuilder.Services.AddSingleton<IconProvider>(_ => new IconProvider(AppPaths.IconsDirectory));
 oBuilder.Services.AddSingleton<WebAssets>();
 oBuilder.Services.AddSingleton<MetricsSampler>();

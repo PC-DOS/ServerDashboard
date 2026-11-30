@@ -170,6 +170,112 @@ public sealed class LinuxMetricsCollector : IPlatformMetrics
         }
     }
 
+    public double? ReadCpuTemperature()
+    {
+        string[] arrPreferredHwmonNames =
+        {
+            "coretemp", "k10temp", "zenpower", "cpu_thermal", "soc_thermal"
+        };
+
+        double? dPreferred = ReadHwmonTemperature(arrPreferredHwmonNames);
+        if (dPreferred != null)
+        {
+            return dPreferred;
+        }
+
+        double? dAcpi = ReadHwmonTemperature(new[] { "acpitz" });
+        if (dAcpi != null)
+        {
+            return dAcpi;
+        }
+
+        try
+        {
+            foreach (string sZoneDirectory in Directory.GetDirectories("/sys/class/thermal"))
+            {
+                if (!Path.GetFileName(sZoneDirectory).StartsWith("thermal_zone", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                string sType = ReadSmallText(Path.Combine(sZoneDirectory, "type")) ?? string.Empty;
+                if (!sType.Contains("cpu", StringComparison.OrdinalIgnoreCase) &&
+                    !sType.Contains("pkg", StringComparison.OrdinalIgnoreCase) &&
+                    !sType.Contains("soc", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                double? dTemperature = ReadMillidegreeCelsius(Path.Combine(sZoneDirectory, "temp"));
+                if (dTemperature != null)
+                {
+                    return dTemperature;
+                }
+            }
+        }
+        catch
+        {
+            // ignored
+        }
+
+        return null;
+    }
+
+    private static double? ReadHwmonTemperature(string[] arrNames)
+    {
+        double? dBest = null;
+        try
+        {
+            foreach (string sHwmonDirectory in Directory.GetDirectories("/sys/class/hwmon"))
+            {
+                string sName = (ReadSmallText(Path.Combine(sHwmonDirectory, "name")) ?? string.Empty).Trim();
+                if (!arrNames.Any(sExpected => sName.Equals(sExpected, StringComparison.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
+
+                foreach (string sInputPath in Directory.GetFiles(sHwmonDirectory, "temp*_input"))
+                {
+                    double? dTemperature = ReadMillidegreeCelsius(sInputPath);
+                    if (dTemperature != null)
+                    {
+                        dBest = dBest == null ? dTemperature : Math.Max(dBest.Value, dTemperature.Value);
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // ignored
+        }
+
+        return dBest;
+    }
+
+    private static double? ReadMillidegreeCelsius(string sPath)
+    {
+        string? sValue = ReadSmallText(sPath);
+        if (!double.TryParse(sValue, NumberStyles.Float, Invariant, out double dMillidegrees))
+        {
+            return null;
+        }
+
+        double dCelsius = dMillidegrees / 1000.0d;
+        return dCelsius > 0 && dCelsius < 150 ? dCelsius : null;
+    }
+
+    private static string? ReadSmallText(string sPath)
+    {
+        try
+        {
+            return File.Exists(sPath) ? File.ReadAllText(sPath).Trim() : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private static long ParseLong(string[] arrParts, int iIndex)
     {
         if (iIndex >= arrParts.Length)

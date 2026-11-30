@@ -35,12 +35,14 @@ public sealed class HostDto
 public sealed class CpuDto
 {
     public double UsagePercent { get; set; }
+    public double? TemperatureC { get; set; }
     public string Model { get; set; } = string.Empty;
     public int PhysicalCores { get; set; }
     public int LogicalCores { get; set; }
     public double? BaseFrequencyMHz { get; set; }
     public string BaseFrequencyText { get; set; } = "—";
     public List<ChartPointDto> History { get; set; } = new();
+    public List<ChartPointDto> TemperatureHistory { get; set; } = new();
 }
 
 public sealed class MemoryDto
@@ -65,8 +67,32 @@ public sealed class GpuDto
     public ulong UsedVramBytes { get; set; }
     public double? UtilizationPercent { get; set; }
     public double? VramUsagePercent { get; set; }
+    public double? TemperatureC { get; set; }
     public List<ChartPointDto> UsageHistory { get; set; } = new();
     public List<ChartPointDto> VramHistory { get; set; } = new();
+    public List<ChartPointDto> TemperatureHistory { get; set; } = new();
+}
+
+public sealed class GpuHistoryDto
+{
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public List<ChartPointDto> Usage { get; set; } = new();
+    public List<ChartPointDto> Vram { get; set; } = new();
+    public List<ChartPointDto> Temperature { get; set; } = new();
+}
+
+public sealed class HistoryDto
+{
+    public string Range { get; set; } = "10m";
+    public DateTimeOffset From { get; set; }
+    public DateTimeOffset To { get; set; }
+    public int ResolutionSeconds { get; set; }
+    public List<ChartPointDto> Cpu { get; set; } = new();
+    public List<ChartPointDto> CpuTemperature { get; set; } = new();
+    public List<ChartPointDto> Memory { get; set; } = new();
+    public List<NetworkPointDto> Network { get; set; } = new();
+    public List<GpuHistoryDto> Gpus { get; set; } = new();
 }
 
 public sealed class NetworkDto
@@ -180,6 +206,7 @@ public sealed class HealthDto
     DefaultIgnoreCondition = JsonIgnoreCondition.Never)]
 [JsonSerializable(typeof(DashboardConfig))]
 [JsonSerializable(typeof(OverviewDto))]
+[JsonSerializable(typeof(HistoryDto))]
 [JsonSerializable(typeof(ToolsDto))]
 [JsonSerializable(typeof(ExecuteRequest))]
 [JsonSerializable(typeof(ExecuteResponse))]
@@ -188,6 +215,8 @@ public sealed class HealthDto
 [JsonSerializable(typeof(ErrorDto))]
 [JsonSerializable(typeof(HealthDto))]
 [JsonSerializable(typeof(DiskSnapshot))]
+[JsonSerializable(typeof(DiskDetailRequest))]
+[JsonSerializable(typeof(DiskDetailSnapshot))]
 [JsonSerializable(typeof(LogFile))]
 [JsonSerializable(typeof(PersistedHistoryFile))]
 internal partial class DashboardJsonContext : JsonSerializerContext

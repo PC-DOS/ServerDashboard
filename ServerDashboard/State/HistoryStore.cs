@@ -10,6 +10,7 @@ public sealed class MetricSample
 {
     public DateTimeOffset Timestamp { get; set; }
     public double CpuUsagePercent { get; set; }
+    public double? CpuTemperatureC { get; set; }
     public MemoryReading Memory { get; set; } = new();
     public List<GpuReading> Gpus { get; set; } = new();
     public double ReceivedBytesPerSecond { get; set; }
@@ -21,6 +22,7 @@ public sealed class PersistedSample
 {
     public DateTimeOffset Timestamp { get; set; }
     public double CpuUsagePercent { get; set; }
+    public double? CpuTemperatureC { get; set; }
     public double MemoryUsagePercent { get; set; }
     public double ReceivedBytesPerSecond { get; set; }
     public double SentBytesPerSecond { get; set; }
@@ -32,6 +34,7 @@ public sealed class PersistedGpuSample
     public string Id { get; set; } = string.Empty;
     public double? UtilizationPercent { get; set; }
     public double? VramUsagePercent { get; set; }
+    public double? TemperatureC { get; set; }
 }
 
 public sealed class PersistedHistoryFile
@@ -64,6 +67,7 @@ public sealed class HistoryStore
         {
             Timestamp = oSample.Timestamp,
             CpuUsagePercent = Math.Round(oSample.CpuUsagePercent, 2),
+            CpuTemperatureC = oSample.CpuTemperatureC is double dCpuTemperature ? Math.Round(dCpuTemperature, 2) : null,
             MemoryUsagePercent = Math.Round(oSample.Memory.UsagePercent, 2),
             ReceivedBytesPerSecond = Math.Round(oSample.ReceivedBytesPerSecond, 2),
             SentBytesPerSecond = Math.Round(oSample.SentBytesPerSecond, 2),
@@ -71,7 +75,8 @@ public sealed class HistoryStore
             {
                 Id = oGpu.Id,
                 UtilizationPercent = oGpu.UtilizationPercent,
-                VramUsagePercent = oGpu.VramUsagePercent
+                VramUsagePercent = oGpu.VramUsagePercent,
+                TemperatureC = oGpu.TemperatureC
             }).ToList()
         };
 
@@ -129,21 +134,197 @@ public sealed class HistoryStore
         return lstAll
             .OrderBy(o => o.Timestamp)
             .TakeLast(Math.Max(1, iMaxCount))
-            .Select(o => new MetricSample
-            {
-                Timestamp = o.Timestamp,
-                CpuUsagePercent = o.CpuUsagePercent,
-                Memory = new MemoryReading { UsagePercent = o.MemoryUsagePercent },
-                ReceivedBytesPerSecond = o.ReceivedBytesPerSecond,
-                SentBytesPerSecond = o.SentBytesPerSecond,
-                Gpus = o.Gpus.Select(oGpu => new GpuReading
-                {
-                    Id = oGpu.Id,
-                    UtilizationPercent = oGpu.UtilizationPercent,
-                    VramUsagePercent = oGpu.VramUsagePercent
-                }).ToList()
-            })
+            .Select(ToMetricSample)
             .ToList();
+    }
+
+    /// <summary>
+    /// 读取指定时间范围的历史记录，并在数据量过大时按时间桶取平均值。
+    /// 返回的 ResolutionSeconds 表示聚合后的时间分辨率。
+    /// </summary>
+    public (List<MetricSample> Samples, int ResolutionSeconds) QueryRange(
+        DateTimeOffset tsFrom,
+        DateTimeOffset tsTo,
+        int iMaxPoints)
+    {
+        List<MetricSample> lstRaw = new();
+        lock (oLock)
+        {
+            try
+            {
+                DateTime tsStartDate = tsFrom.ToLocalTime().Date;
+                DateTime tsEndDate = tsTo.ToLocalTime().Date;
+                for (DateTime tsDate = tsStartDate; tsDate <= tsEndDate; tsDate = tsDate.AddDays(1))
+                {
+                    string sPath = GetFilePath(tsDate.ToString("yyyy-MM-dd"));
+                    if (!File.Exists(sPath))
+                    {
+                        continue;
+                    }
+
+                    foreach (PersistedSample oSample in LoadSamples(sPath))
+                    {
+                        if (oSample.Timestamp >= tsFrom && oSample.Timestamp <= tsTo)
+                        {
+                            lstRaw.Add(ToMetricSample(oSample));
+                        }
+                    }
+                }
+            }
+            catch (Exception oException)
+            {
+                oLogger.Warn($"查询历史范围失败：{oException.Message}");
+            }
+        }
+
+        lstRaw.Sort((a, b) => a.Timestamp.CompareTo(b.Timestamp));
+        int iMax = Math.Max(10, iMaxPoints);
+        if (lstRaw.Count <= iMax)
+        {
+            return (lstRaw, 30);
+        }
+
+        double dTotalMilliseconds = Math.Max(1000, (tsTo - tsFrom).TotalMilliseconds);
+        long lBucketMilliseconds = Math.Max(1000L, (long)(dTotalMilliseconds / iMax));
+        Dictionary<long, SampleAccumulator> dictBuckets = new();
+        foreach (MetricSample oSample in lstRaw)
+        {
+            long lBucket = (long)((oSample.Timestamp - tsFrom).TotalMilliseconds / lBucketMilliseconds);
+            lBucket = Math.Clamp(lBucket, 0, iMax - 1);
+            if (!dictBuckets.TryGetValue(lBucket, out SampleAccumulator? oAccumulator))
+            {
+                oAccumulator = new SampleAccumulator
+                {
+                    Timestamp = tsFrom.AddMilliseconds(lBucket * lBucketMilliseconds + lBucketMilliseconds / 2.0)
+                };
+                dictBuckets[lBucket] = oAccumulator;
+            }
+
+            oAccumulator.Add(oSample);
+        }
+
+        List<MetricSample> lstAggregated = dictBuckets
+            .OrderBy(o => o.Key)
+            .Select(o => o.Value.ToSample())
+            .ToList();
+
+        return (lstAggregated, (int)Math.Max(1L, lBucketMilliseconds / 1000L));
+    }
+
+    private static MetricSample ToMetricSample(PersistedSample oSample)
+    {
+        return new MetricSample
+        {
+            Timestamp = oSample.Timestamp,
+            CpuUsagePercent = oSample.CpuUsagePercent,
+            CpuTemperatureC = oSample.CpuTemperatureC,
+            Memory = new MemoryReading { UsagePercent = oSample.MemoryUsagePercent },
+            ReceivedBytesPerSecond = oSample.ReceivedBytesPerSecond,
+            SentBytesPerSecond = oSample.SentBytesPerSecond,
+            Gpus = oSample.Gpus.Select(oGpu => new GpuReading
+            {
+                Id = oGpu.Id,
+                UtilizationPercent = oGpu.UtilizationPercent,
+                VramUsagePercent = oGpu.VramUsagePercent,
+                TemperatureC = oGpu.TemperatureC
+            }).ToList()
+        };
+    }
+
+    private sealed class GpuAccumulator
+    {
+        public double UsageSum;
+        public int UsageCount;
+        public double VramSum;
+        public int VramCount;
+        public double TemperatureSum;
+        public int TemperatureCount;
+
+        public void Add(GpuReading oGpu)
+        {
+            if (oGpu.UtilizationPercent is double dUsage)
+            {
+                UsageSum += dUsage;
+                UsageCount++;
+            }
+
+            if (oGpu.VramUsagePercent is double dVram)
+            {
+                VramSum += dVram;
+                VramCount++;
+            }
+
+            if (oGpu.TemperatureC is double dTemperature)
+            {
+                TemperatureSum += dTemperature;
+                TemperatureCount++;
+            }
+        }
+
+        public GpuReading ToReading(string sId)
+        {
+            return new GpuReading
+            {
+                Id = sId,
+                UtilizationPercent = UsageCount > 0 ? UsageSum / UsageCount : null,
+                VramUsagePercent = VramCount > 0 ? VramSum / VramCount : null,
+                TemperatureC = TemperatureCount > 0 ? TemperatureSum / TemperatureCount : null
+            };
+        }
+    }
+
+    private sealed class SampleAccumulator
+    {
+        private int iCount;
+        private double dCpuSum;
+        private double dCpuTemperatureSum;
+        private int iCpuTemperatureCount;
+        private double dMemorySum;
+        private double dRxSum;
+        private double dTxSum;
+        private readonly Dictionary<string, GpuAccumulator> dictGpus = new(StringComparer.Ordinal);
+
+        public DateTimeOffset Timestamp { get; set; }
+
+        public void Add(MetricSample oSample)
+        {
+            iCount++;
+            dCpuSum += oSample.CpuUsagePercent;
+            dMemorySum += oSample.Memory.UsagePercent;
+            dRxSum += oSample.ReceivedBytesPerSecond;
+            dTxSum += oSample.SentBytesPerSecond;
+
+            if (oSample.CpuTemperatureC is double dCpuTemperature)
+            {
+                dCpuTemperatureSum += dCpuTemperature;
+                iCpuTemperatureCount++;
+            }
+
+            foreach (GpuReading oGpu in oSample.Gpus)
+            {
+                if (!dictGpus.TryGetValue(oGpu.Id, out GpuAccumulator? oAccumulator))
+                {
+                    oAccumulator = new GpuAccumulator();
+                    dictGpus[oGpu.Id] = oAccumulator;
+                }
+
+                oAccumulator.Add(oGpu);
+            }
+        }
+
+        public MetricSample ToSample()
+        {
+            return new MetricSample
+            {
+                Timestamp = Timestamp,
+                CpuUsagePercent = iCount > 0 ? dCpuSum / iCount : 0,
+                CpuTemperatureC = iCpuTemperatureCount > 0 ? dCpuTemperatureSum / iCpuTemperatureCount : null,
+                Memory = new MemoryReading { UsagePercent = iCount > 0 ? dMemorySum / iCount : 0 },
+                ReceivedBytesPerSecond = iCount > 0 ? dRxSum / iCount : 0,
+                SentBytesPerSecond = iCount > 0 ? dTxSum / iCount : 0,
+                Gpus = dictGpus.Select(o => o.Value.ToReading(o.Key)).ToList()
+            };
+        }
     }
 
     /// <summary>删除过旧的历史与日志文件；建议每周执行一次。</summary>

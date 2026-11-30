@@ -38,6 +38,8 @@ public sealed class MetricsProvider
 
     public double ReadCpuUsage() => oPlatform.ReadCpuUsage();
 
+    public double? ReadCpuTemperature() => oPlatform.ReadCpuTemperature();
+
     public MemoryReading ReadMemory() => oPlatform.ReadMemory();
 
     public (long ReceivedBytes, long SentBytes) ReadNetworkTotals() => oPlatform.ReadNetworkTotals();

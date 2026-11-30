@@ -225,6 +225,7 @@ public sealed class GpuCollector
                 ulong uVramTotal = TryReadUlong(Path.Combine(sDeviceDirectory, "mem_info_vram_total"));
                 ulong uVramUsed = TryReadUlong(Path.Combine(sDeviceDirectory, "mem_info_vram_used"));
                 double? dUtilization = TryReadDouble(Path.Combine(sDeviceDirectory, "gpu_busy_percent"));
+                double? dTemperature = TryReadGpuTemperature(sDeviceDirectory);
 
                 double? dVramUsage = null;
                 if (uVramTotal > 0 && uVramUsed <= uVramTotal)
@@ -242,7 +243,8 @@ public sealed class GpuCollector
                     TotalVramBytes = uVramTotal,
                     UsedVramBytes = uVramUsed,
                     UtilizationPercent = dUtilization,
-                    VramUsagePercent = dVramUsage
+                    VramUsagePercent = dVramUsage,
+                    TemperatureC = dTemperature
                 });
             }
         }
@@ -303,7 +305,7 @@ public sealed class GpuCollector
     {
         string[] arrFullQuery =
         {
-            "--query-gpu=index,uuid,name,memory.total,memory.used,utilization.gpu,pci.bus_id,driver_version",
+            "--query-gpu=index,uuid,name,memory.total,memory.used,utilization.gpu,temperature.gpu,pci.bus_id,driver_version",
             "--format=csv,noheader,nounits"
         };
 
@@ -318,7 +320,7 @@ public sealed class GpuCollector
 
         string[] arrFallbackQuery =
         {
-            "--query-gpu=index,name,memory.total,memory.used,utilization.gpu",
+            "--query-gpu=index,name,memory.total,memory.used,utilization.gpu,temperature.gpu",
             "--format=csv,noheader,nounits"
         };
 
@@ -396,12 +398,14 @@ public sealed class GpuCollector
             string sMemoryTotal = arrFields[iField++];
             string sMemoryUsed = arrFields[iField++];
             string sUtilization = arrFields[iField++];
+            string sTemperature = arrFields[iField++];
             string sBusId = includeBusAndDriver && iField < arrFields.Length ? arrFields[iField++] : string.Empty;
             string sDriver = includeBusAndDriver && iField < arrFields.Length ? arrFields[iField++] : string.Empty;
 
             double? dTotalMiB = ParseNullableDouble(sMemoryTotal);
             double? dUsedMiB = ParseNullableDouble(sMemoryUsed);
             double? dUtilization = ParseNullableDouble(sUtilization);
+            double? dTemperature = ParseNullableDouble(sTemperature);
 
             ulong uTotal = dTotalMiB is > 0 ? (ulong)(dTotalMiB.Value * 1024.0d * 1024.0d) : 0;
             ulong uUsed = dUsedMiB is > 0 ? (ulong)(dUsedMiB.Value * 1024.0d * 1024.0d) : 0;
@@ -422,7 +426,8 @@ public sealed class GpuCollector
                 TotalVramBytes = uTotal,
                 UsedVramBytes = uUsed,
                 UtilizationPercent = dUtilization is null ? null : Math.Clamp(dUtilization.Value, 0, 100),
-                VramUsagePercent = dVramUsage
+                VramUsagePercent = dVramUsage,
+                TemperatureC = dTemperature is null ? null : Math.Clamp(dTemperature.Value, 0, 150)
             });
         }
 
@@ -591,6 +596,43 @@ public sealed class GpuCollector
             "102b" => "Matrox",
             _ => "Unknown"
         };
+    }
+
+    private static double? TryReadGpuTemperature(string sDeviceDirectory)
+    {
+        try
+        {
+            string sHwmonRoot = Path.Combine(sDeviceDirectory, "hwmon");
+            if (!Directory.Exists(sHwmonRoot))
+            {
+                return null;
+            }
+
+            double? dBest = null;
+            foreach (string sHwmonDirectory in Directory.GetDirectories(sHwmonRoot))
+            {
+                foreach (string sInputPath in Directory.GetFiles(sHwmonDirectory, "temp*_input"))
+                {
+                    string? sValue = TryReadText(sInputPath);
+                    if (!double.TryParse(sValue, NumberStyles.Float, CultureInfo.InvariantCulture, out double dMillidegrees))
+                    {
+                        continue;
+                    }
+
+                    double dCelsius = dMillidegrees / 1000.0d;
+                    if (dCelsius > 0 && dCelsius < 150)
+                    {
+                        dBest = dBest == null ? dCelsius : Math.Max(dBest.Value, dCelsius);
+                    }
+                }
+            }
+
+            return dBest;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static string? TryReadText(string sPath)

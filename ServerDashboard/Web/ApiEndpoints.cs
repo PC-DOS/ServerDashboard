@@ -29,6 +29,8 @@ public static class ApiEndpoints
         WebAssets oWebAssets = oApp.Services.GetRequiredService<WebAssets>();
         DiskService oDiskService = oApp.Services.GetRequiredService<DiskService>();
         MountService oMountService = oApp.Services.GetRequiredService<MountService>();
+        DiskDetailService oDiskDetailService = oApp.Services.GetRequiredService<DiskDetailService>();
+        HistoryStore oHistoryStore = oApp.Services.GetRequiredService<HistoryStore>();
         CommandRunner oCommandRunner = oApp.Services.GetRequiredService<CommandRunner>();
         RateLimiter oRateLimiter = oApp.Services.GetRequiredService<RateLimiter>();
 
@@ -97,6 +99,50 @@ public static class ApiEndpoints
             {
                 oLogger.Error("生成概览数据失败", oException);
                 await WriteErrorAsync(oContext, StatusCodes.Status500InternalServerError, "生成概览数据失败", oException.Message);
+            }
+        });
+
+        oApp.MapGet("/api/history", async oContext =>
+        {
+            string sRange = (oContext.Request.Query["range"].ToString() ?? string.Empty).Trim().ToLowerInvariant();
+            if (string.IsNullOrWhiteSpace(sRange))
+            {
+                sRange = "10m";
+            }
+
+            if (!TryGetHistoryWindow(sRange, out TimeSpan tsWindow))
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, "不支持的历史范围");
+                return;
+            }
+
+            try
+            {
+                DateTimeOffset tsTo = DateTimeOffset.Now;
+                DateTimeOffset tsFrom = tsTo - tsWindow;
+                List<MetricSample> lstSamples;
+                int iResolutionSeconds;
+
+                if (sRange == "10m")
+                {
+                    lstSamples = oState.GetSamples()
+                        .Where(o => o.Timestamp >= tsFrom)
+                        .ToList();
+                    iResolutionSeconds = (int)Math.Max(1, MetricsSampler.SampleIntervalSeconds);
+                }
+                else
+                {
+                    (lstSamples, iResolutionSeconds) = oHistoryStore.QueryRange(tsFrom, tsTo, 360);
+                }
+
+                List<GpuReading> lstGpus = oState.GetLatestSample()?.Gpus.ToList() ?? new List<GpuReading>();
+                HistoryDto oDto = DtoFactory.BuildHistory(sRange, lstSamples, tsFrom, tsTo, iResolutionSeconds, lstGpus);
+                await WriteJsonAsync(oContext, oDto, DashboardJsonContext.Default.HistoryDto);
+            }
+            catch (Exception oException)
+            {
+                oLogger.Error("生成历史数据失败", oException);
+                await WriteErrorAsync(oContext, StatusCodes.Status500InternalServerError, "生成历史数据失败", oException.Message);
             }
         });
 
@@ -327,6 +373,39 @@ public static class ApiEndpoints
 
             await WriteJsonAsync(oContext, oDto, DashboardJsonContext.Default.SimpleResultDto);
         });
+
+        oApp.MapPost("/api/disks/detail", async oContext =>
+        {
+            if (oContext.Request.ContentLength is > MaxJsonBodyBytes)
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status413PayloadTooLarge, "请求内容过大");
+                return;
+            }
+
+            DiskDetailRequest? oRequest;
+            try
+            {
+                oRequest = await JsonSerializer.DeserializeAsync(
+                    oContext.Request.Body,
+                    DashboardJsonContext.Default.DiskDetailRequest,
+                    oContext.RequestAborted);
+            }
+            catch (JsonException oException)
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, "请求 JSON 无效", oException.Message);
+                return;
+            }
+
+            if (oRequest == null ||
+                (string.IsNullOrWhiteSpace(oRequest.Device) && string.IsNullOrWhiteSpace(oRequest.MountPoint)))
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, "缺少设备或挂载点信息");
+                return;
+            }
+
+            DiskDetailSnapshot oSnapshot = await oDiskDetailService.GetDetailAsync(oRequest, CancellationToken.None);
+            await WriteJsonAsync(oContext, oSnapshot, DashboardJsonContext.Default.DiskDetailSnapshot);
+        });
     }
 
     private static void MapAsset(WebApplication oApp, WebAssets oWebAssets, string sPrimaryPath)
@@ -354,6 +433,31 @@ public static class ApiEndpoints
             oContext.Response.ContentLength = arrBytes.Length;
             await oContext.Response.Body.WriteAsync(arrBytes, oContext.RequestAborted);
         });
+    }
+
+    private static bool TryGetHistoryWindow(string sRange, out TimeSpan tsWindow)
+    {
+        switch (sRange)
+        {
+            case "10m":
+                tsWindow = TimeSpan.FromMinutes(10);
+                return true;
+            case "1h":
+                tsWindow = TimeSpan.FromHours(1);
+                return true;
+            case "1d":
+                tsWindow = TimeSpan.FromDays(1);
+                return true;
+            case "3d":
+                tsWindow = TimeSpan.FromDays(3);
+                return true;
+            case "1w":
+                tsWindow = TimeSpan.FromDays(7);
+                return true;
+            default:
+                tsWindow = TimeSpan.Zero;
+                return false;
+        }
     }
 
     private static Dictionary<string, string> NormalizeVariables(Dictionary<string, string>? dictSubmitted)

@@ -1,9 +1,11 @@
+using System.Globalization;
+using System.Management;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 
 namespace ServerDashboard.Metrics;
 
-/// <summary>Windows 平台指标采集（P/Invoke，无 WMI 依赖）。</summary>
+/// <summary>Windows 平台指标采集（P/Invoke；CPU 温度通过 ACPI/WMI 尽力读取）。</summary>
 public sealed class WindowsMetricsCollector : IPlatformMetrics
 {
     private const int ErrorInsufficientBuffer = 122;
@@ -12,6 +14,11 @@ public sealed class WindowsMetricsCollector : IPlatformMetrics
     private long lPreviousKernel;
     private long lPreviousUser;
     private bool bHasPreviousCpuSample;
+
+    private readonly object oCpuTemperatureLock = new();
+    private DateTime tsLastCpuTemperatureQuery = DateTime.MinValue;
+    private double? dCachedCpuTemperature;
+    private bool bCpuTemperatureQueryFailed;
 
     private readonly object oNetworkLock = new();
     private List<NetworkInterface> lstNetworkInterfaces = new();
@@ -202,6 +209,57 @@ public sealed class WindowsMetricsCollector : IPlatformMetrics
 
         double dUsage = (1.0d - (double)lIdleDelta / lTotalDelta) * 100.0d;
         return Math.Clamp(dUsage, 0.0d, 100.0d);
+    }
+
+    public double? ReadCpuTemperature()
+    {
+        lock (oCpuTemperatureLock)
+        {
+            TimeSpan tsQueryInterval = bCpuTemperatureQueryFailed
+                ? TimeSpan.FromSeconds(60)
+                : TimeSpan.FromSeconds(15);
+            if (DateTime.UtcNow - tsLastCpuTemperatureQuery < tsQueryInterval)
+            {
+                return dCachedCpuTemperature;
+            }
+
+            tsLastCpuTemperatureQuery = DateTime.UtcNow;
+            double? dTemperature = null;
+            try
+            {
+                ManagementScope oScope = new(@"\\.\root\wmi");
+                using ManagementObjectSearcher oSearcher = new(
+                    oScope,
+                    new ObjectQuery("SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature"));
+
+                foreach (ManagementBaseObject oObject in oSearcher.Get())
+                {
+                    using (oObject)
+                    {
+                        object? oValue = oObject["CurrentTemperature"];
+                        if (oValue == null)
+                        {
+                            continue;
+                        }
+
+                        double dTenthsKelvin = Convert.ToDouble(oValue, CultureInfo.InvariantCulture);
+                        double dCelsius = dTenthsKelvin / 10.0d - 273.15d;
+                        if (dCelsius > 0 && dCelsius < 150)
+                        {
+                            dTemperature = dTemperature == null ? dCelsius : Math.Max(dTemperature.Value, dCelsius);
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                dTemperature = null;
+            }
+
+            bCpuTemperatureQueryFailed = dTemperature == null;
+            dCachedCpuTemperature = dTemperature;
+            return dCachedCpuTemperature;
+        }
     }
 
     public MemoryReading ReadMemory()

@@ -8,12 +8,15 @@
 
 - **主页**
   - 顶部展示 `Notification` 运维通知；未配置则不显示。
-  - CPU 型号、物理核心数、逻辑线程数、基准频率；实时占用率圆环与历史折线图。
+  - 历史折线图支持切换 10 分钟、1 小时、1 天、3 天、1 周范围；范围选择会保存在浏览器本地。
+  - CPU 型号、物理核心数、逻辑线程数、基准频率；实时占用率圆环、当前温度与历史折线图。
   - 内存总容量、已用/可用容量、交换空间；实时占用率圆环与历史折线图。
-  - 每个 GPU 一个独立面板：型号、显存、驱动、总线位置；GPU 利用率与显存占用率双圆环，以及历史折线图。
+  - 每个 GPU 一个独立面板：型号、显存、驱动、总线位置、温度；GPU 利用率与显存占用率双圆环，以及历史折线图。
   - 网络实时接收/发送速率、窗口峰值与双线历史折线图。
+  - 独立的温度历史面板：CPU 与各 GPU 温度曲线，并显示当前温度。
 - **磁盘管理**
   - 列出 Windows 驱动器或 Linux 挂载点，展示卷标、文件系统、型号、设备名、容量与使用率。
+  - 点击任一已挂载卷，弹出详情窗口：挂载点/盘符、设备节点、物理设备、型号、文件系统、容量、序列号、固件、健康状态、温度、通电时长、磨损度，以及可用的 SMART 属性表。
   - Linux 下额外列出已连接但未挂载的块设备，支持“挂载”到 `/mnt/{设备节点}`，以及“高级”自定义 `/mnt/` 下的挂载点。
 - **运维工具**
   - Metro 动态磁贴网格展示 `MaintenanceTools` 中定义的工具。
@@ -36,7 +39,9 @@
 | 运行环境 | **无 .NET 运行时依赖**（自包含发布） |
 | Linux 运行库 | glibc 2.31+（Ubuntu 22.04/24.04 均满足） |
 | 磁盘管理依赖 | util-linux（提供 `lsblk`、`mount`，Ubuntu 默认安装） |
+| SMART 可选依赖 | Linux：`smartmontools`（`smartctl`）；Windows：PowerShell Storage 模块（系统自带） |
 | GPU 可选依赖 | NVIDIA 驱动自带的 `nvidia-smi`；Linux AMD 使用内核 amdgpu sysfs；`lspci`（pciutils）可选，用于完善 GPU 名称 |
+| CPU 温度 | Linux 通过 hwmon/thermal zone；Windows 通过 ACPI/WMI 尽力读取，部分服务器/虚拟机不暴露该传感器 |
 | 浏览器 | 支持 ES2020、CSS Grid 的现代浏览器（Edge / Chrome / Firefox） |
 | 数据库 | 无 |
 
@@ -49,7 +54,7 @@
   sudo ./start-dashboard.sh --install-deps
   ```
 
-  该命令会通过 apt（或 dnf/yum）安装 `util-linux` 与 `pciutils`，并提示 NVIDIA / AMD 驱动为可选项。程序本体仍为自包含单文件，不需要安装 .NET。
+  该命令会通过 apt（或 dnf/yum）安装 `util-linux`、`pciutils` 与 `smartmontools`，并提示 NVIDIA / AMD 驱动为可选项。程序本体仍为自包含单文件，不需要安装 .NET。
 
 ## 3. 快速开始
 
@@ -289,8 +294,8 @@ Data/
     2026-11-30.json      # { "Entries": [ ... ] }，运行与错误日志
 ```
 
-- 历史文件记录 CPU/内存占用率、网络速率与各 GPU 的利用率/显存占用率。
-- 内存中保留最近 10 分钟（300 个采样点，2 秒一次）用于图表；启动时会从历史文件预填最近数据。
+- 历史文件记录 CPU/内存占用率、CPU 温度、网络速率与各 GPU 的利用率/显存占用率/温度。
+- 内存中保留最近 10 分钟（300 个采样点，2 秒一次）用于 10 分钟图表，启动时会从历史文件预填最近数据；1 小时至 1 周范围从按日 JSON 历史文件读取并按时间桶降采样，最多约 360 个点。
 - 日志每 3 秒批量落盘；Error 级别立即落盘。
 - 启动时及此后每 7 天清理一次超过 30 天的历史/日志文件。
 - 若程序目录不可写，Windows 回退到 `%ProgramData%\ServerDashboard\Data`，Linux 回退到 `/var/lib/server-dashboard`；仍不可写时使用临时目录。启动日志会打印实际数据目录。
@@ -352,7 +357,7 @@ Windows 将 `-r linux-x64` 换成 `-r win-x64`，输出目录换成 `Release/Win
 ### 8.3 构建说明
 
 - 目标框架：`net8.0`，ASP.NET Core Minimal API。
-- 第三方 NuGet 包只有 `Microsoft.Extensions.Hosting.WindowsServices`（Windows 服务宿主支持）。
+- 第三方 NuGet 包：`Microsoft.Extensions.Hosting.WindowsServices`（Windows 服务宿主）与 `System.Management`（Windows ACPI 温度读取）。
 - JSON 使用 `System.Text.Json` 源生成器，兼容裁剪发布。
 - 前端资源、默认配置与参考图标均内嵌进可执行文件；Web 端不访问任何外部 CDN。
 - Linux 交叉发布时首次会从 NuGet 下载 `linux-x64` 运行时包，之后可离线构建。
@@ -390,10 +395,12 @@ Release/                            # 构建产物
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/overview` | 主机、CPU、内存、GPU、网络、配置摘要与历史曲线 |
+| GET | `/api/history?range=10m\|1h\|1d\|3d\|1w` | 指定范围的历史曲线（含 CPU/GPU 温度） |
 | GET | `/api/tools` | 运维工具列表 |
 | POST | `/api/tools/{index}/execute` | 执行指定工具，Body：`{"Variables":{"var":"value"}}` |
 | GET | `/api/disks` | 已挂载卷与（Linux）未挂载设备 |
 | POST | `/api/disks/mount` | Linux 挂载，Body：`{"Device":"/dev/sda1","MountName":"data1"}` |
+| POST | `/api/disks/detail` | 磁盘详情与 SMART，Body：`{"Device":"C:","MountPoint":"C:\\"}` |
 | GET | `/api/icon?path=Icons/lock.png` | 图标（限制在 Icons 目录或内嵌图标） |
 | GET | `/api/health` | 健康检查 |
 
@@ -401,14 +408,14 @@ Release/                            # 构建产物
 
 ## 11. 平台与 GPU 支持矩阵
 
-| 平台 / GPU | 型号 | 显存 | 利用率 | 显存占用 |
-| --- | --- | --- | --- | --- |
-| Windows + NVIDIA（有 `nvidia-smi`） | ✅ | ✅ | ✅ | ✅ |
-| Linux + NVIDIA（有 `nvidia-smi`） | ✅ | ✅ | ✅ | ✅ |
-| Linux + AMD（amdgpu sysfs） | ✅（lspci 可选） | ✅ | ✅ | ✅ |
-| Linux + Intel / 其他 | ✅（lspci 可选） | 部分 | ❌ 显示 — | 部分 |
-| Windows + 非 NVIDIA | ✅（注册表） | ✅（若驱动提供） | ❌ 显示 — | ❌ 显示 — |
-| 无 GPU / 虚拟机显示适配器 | 不显示 GPU 面板 | — | — | — |
+| 平台 / GPU | 型号 | 显存 | 利用率 | 显存占用 | 温度 |
+| --- | --- | --- | --- | --- | --- |
+| Windows + NVIDIA（有 `nvidia-smi`） | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Linux + NVIDIA（有 `nvidia-smi`） | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Linux + AMD（amdgpu sysfs） | ✅（lspci 可选） | ✅ | ✅ | ✅ | ✅（hwmon） |
+| Linux + Intel / 其他 | ✅（lspci 可选） | 部分 | ❌ 显示 — | 部分 | 部分（hwmon） |
+| Windows + 非 NVIDIA | ✅（注册表） | ✅（若驱动提供） | ❌ 显示 — | ❌ 显示 — | ❌ 显示 — |
+| 无 GPU / 虚拟机显示适配器 | 不显示 GPU 面板 | — | — | — | — |
 
 - Windows 下会过滤 Microsoft Remote Display、Hyper-V Video、ToDesk、Parsec、ASPEED BMC 等虚拟/带外显示适配器。
 - 无法获取的指标以 `—` 展示，不会伪造为 0。
@@ -423,12 +430,14 @@ Release/                            # 构建产物
 - 2 × NVIDIA GeForce RTX 3090（`nvidia-smi` 正常）；
 - 8 个 Windows 卷（型号通过 `IOCTL_STORAGE_QUERY_PROPERTY` 正确读取）。
 
-已验证：主页实时指标与图表、配置热重载、工具执行（`IsSuccess` / `RawResult` 路径）、注入拦截、429 限流、磁盘列表、图标回退、服务安装与启动（Windows）。
+已验证：主页实时指标与图表、温度面板与范围切换、配置热重载、工具执行（`IsSuccess` / `RawResult` 路径）、注入拦截、429 限流、磁盘列表与磁盘详情/SMART 弹窗、图标回退、服务安装与启动（Windows）。
 
 已知限制：
 
-- 本次构建环境为 Windows，Linux 版本已成功交叉编译并生成自包含单文件，但**未在真实 Ubuntu 主机上做运行验证**。首次部署建议执行 `./start-dashboard.sh --check`，再以 `--install-deps` 安装 util-linux。Linux 专用代码路径包括 `/proc`、`/sys`、`lsblk`、`mount` 与 systemd 单元。
-- Windows 非 NVIDIA GPU 的实时利用率未接入 PDH/DXGI；仅展示注册表中的型号与显存。
+- 本次构建环境为 Windows，Linux 版本已成功交叉编译并生成自包含单文件，但**未在真实 Ubuntu 主机上做运行验证**。首次部署建议执行 `./start-dashboard.sh --check`，再以 `--install-deps` 安装 util-linux、pciutils 与 smartmontools。Linux 专用代码路径包括 `/proc`、`/sys`、`lsblk`、`smartctl`、`mount` 与 systemd 单元。
+- CPU 温度依赖硬件与驱动暴露传感器：Linux 读取 hwmon/thermal zone；Windows 通过 ACPI/WMI 尽力读取，部分服务器、虚拟机或 Hyper-V 环境不提供该数据，此时页面显示 `—`，不会伪造数值。
+- Windows 磁盘 SMART 使用 PowerShell Storage Reliability 计数器，通常提供健康状态、温度、磨损与序列号，但不提供完整 ATA/NVMe 属性表；需要完整属性表时可在 Windows 安装 smartmontools 后自行扩展。Linux 的 SMART 属性表依赖 smartmontools。
+- Windows 非 NVIDIA GPU 的实时利用率与温度未接入 PDH/DXGI；仅展示注册表中的型号与显存。
 - 无内置鉴权，必须部署在受控网络。
 - 挂载操作直接调用系统 `mount`，不修改 `/etc/fstab`，重启后不会自动挂载。
-- 程序启动时无法自动提权；Linux 挂载需要 root 运行。
+- 程序启动时无法自动提权；Linux 挂载与部分 SMART 读取需要 root 运行。

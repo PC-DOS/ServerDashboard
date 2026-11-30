@@ -49,6 +49,7 @@ public static class DtoFactory
             Cpu = new CpuDto
             {
                 UsagePercent = oLatest.CpuUsagePercent,
+                TemperatureC = oLatest.CpuTemperatureC,
                 Model = oCpuInfo.Model,
                 PhysicalCores = oCpuInfo.PhysicalCores,
                 LogicalCores = oCpuInfo.LogicalCores,
@@ -75,6 +76,11 @@ public static class DtoFactory
         {
             long lTimestamp = oSample.Timestamp.ToUnixTimeMilliseconds();
             oDto.Cpu.History.Add(new ChartPointDto { T = lTimestamp, V = Math.Round(oSample.CpuUsagePercent, 2) });
+            if (oSample.CpuTemperatureC is double dCpuTemperature)
+            {
+                oDto.Cpu.TemperatureHistory.Add(new ChartPointDto { T = lTimestamp, V = Math.Round(dCpuTemperature, 2) });
+            }
+
             oDto.Memory.History.Add(new ChartPointDto { T = lTimestamp, V = Math.Round(oSample.Memory.UsagePercent, 2) });
             oDto.Network.History.Add(new NetworkPointDto
             {
@@ -96,7 +102,8 @@ public static class DtoFactory
                 TotalVramBytes = oGpu.TotalVramBytes,
                 UsedVramBytes = oGpu.UsedVramBytes,
                 UtilizationPercent = oGpu.UtilizationPercent,
-                VramUsagePercent = oGpu.VramUsagePercent
+                VramUsagePercent = oGpu.VramUsagePercent,
+                TemperatureC = oGpu.TemperatureC
             };
 
             foreach (MetricSample oSample in lstSamples)
@@ -117,9 +124,87 @@ public static class DtoFactory
                 {
                     oGpuDto.VramHistory.Add(new ChartPointDto { T = lTimestamp, V = Math.Round(dVramUsage, 2) });
                 }
+
+                if (oHistoryGpu.TemperatureC is double dGpuTemperature)
+                {
+                    oGpuDto.TemperatureHistory.Add(new ChartPointDto { T = lTimestamp, V = Math.Round(dGpuTemperature, 2) });
+                }
             }
 
             oDto.Gpus.Add(oGpuDto);
+        }
+
+        return oDto;
+    }
+
+    public static HistoryDto BuildHistory(
+        string sRange,
+        List<MetricSample> lstSamples,
+        DateTimeOffset tsFrom,
+        DateTimeOffset tsTo,
+        int iResolutionSeconds,
+        IReadOnlyList<GpuReading> lstCurrentGpus)
+    {
+        HistoryDto oDto = new()
+        {
+            Range = sRange,
+            From = tsFrom,
+            To = tsTo,
+            ResolutionSeconds = iResolutionSeconds
+        };
+
+        foreach (MetricSample oSample in lstSamples)
+        {
+            long lTimestamp = oSample.Timestamp.ToUnixTimeMilliseconds();
+            oDto.Cpu.Add(new ChartPointDto { T = lTimestamp, V = Math.Round(oSample.CpuUsagePercent, 2) });
+            oDto.Memory.Add(new ChartPointDto { T = lTimestamp, V = Math.Round(oSample.Memory.UsagePercent, 2) });
+            oDto.Network.Add(new NetworkPointDto
+            {
+                T = lTimestamp,
+                Rx = Math.Round(oSample.ReceivedBytesPerSecond, 2),
+                Tx = Math.Round(oSample.SentBytesPerSecond, 2)
+            });
+
+            if (oSample.CpuTemperatureC is double dCpuTemperature)
+            {
+                oDto.CpuTemperature.Add(new ChartPointDto { T = lTimestamp, V = Math.Round(dCpuTemperature, 2) });
+            }
+        }
+
+        foreach (GpuReading oGpu in lstCurrentGpus)
+        {
+            GpuHistoryDto oGpuHistory = new()
+            {
+                Id = oGpu.Id,
+                Name = oGpu.Name
+            };
+
+            foreach (MetricSample oSample in lstSamples)
+            {
+                GpuReading? oHistoryGpu = oSample.Gpus.FirstOrDefault(o => string.Equals(o.Id, oGpu.Id, StringComparison.Ordinal));
+                if (oHistoryGpu == null)
+                {
+                    continue;
+                }
+
+                long lTimestamp = oSample.Timestamp.ToUnixTimeMilliseconds();
+                if (oHistoryGpu.UtilizationPercent is double dUsage)
+                {
+                    oGpuHistory.Usage.Add(new ChartPointDto { T = lTimestamp, V = Math.Round(dUsage, 2) });
+                }
+
+                if (oHistoryGpu.VramUsagePercent is double dVramUsage)
+                {
+                    oGpuHistory.Vram.Add(new ChartPointDto { T = lTimestamp, V = Math.Round(dVramUsage, 2) });
+                }
+
+                if (oHistoryGpu.TemperatureC is double dTemperature)
+                {
+                    oGpuHistory.Temperature.Add(new ChartPointDto { T = lTimestamp, V = Math.Round(dTemperature, 2) });
+                }
+            }
+
+            oDto.Gpus.Add(oGpuHistory);
         }
 
         return oDto;

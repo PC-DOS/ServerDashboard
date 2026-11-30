@@ -32,6 +32,7 @@ public sealed class GpuReading
     public ulong UsedVramBytes { get; set; }
     public double? UtilizationPercent { get; set; }
     public double? VramUsagePercent { get; set; }
+    public double? TemperatureC { get; set; }
 }
 
 /// <summary>主机静态信息。</summary>
@@ -49,6 +50,7 @@ public sealed class HostInfo
 public sealed class SystemReading
 {
     public double CpuUsagePercent { get; set; }
+    public double? CpuTemperatureC { get; set; }
     public MemoryReading Memory { get; set; } = new();
     public List<GpuReading> Gpus { get; set; } = new();
     public long TotalReceivedBytes { get; set; }
@@ -60,6 +62,7 @@ public interface IPlatformMetrics
 {
     CpuStaticInfo GetCpuInfo();
     double ReadCpuUsage();
+    double? ReadCpuTemperature();
     MemoryReading ReadMemory();
     (long ReceivedBytes, long SentBytes) ReadNetworkTotals();
     string GetOsName();

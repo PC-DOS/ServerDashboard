@@ -10,9 +10,32 @@
         tools: { title: '运维工具', label: '运维工具' }
     };
 
+    const RANGE_LABELS = {
+        '10m': '10 分钟',
+        '1h': '1 小时',
+        '1d': '1 天',
+        '3d': '3 天',
+        '1w': '1 周'
+    };
+
+    const RANGE_POLL_MS = {
+        '10m': 5000,
+        '1h': 15000,
+        '1d': 30000,
+        '3d': 60000,
+        '1w': 60000
+    };
+
+    const TEMPERATURE_COLORS = ['#0070C0', '#008272', '#D83B01', '#5C2D91', '#2B579A'];
+
     const state = {
         page: 'home',
         overview: null,
+        history: null,
+        range: '10m',
+        historyInFlight: false,
+        historyPending: false,
+        historyTimer: null,
         tools: [],
         disks: null,
         configVersion: -1,
@@ -120,6 +143,31 @@
         return `${formatTime(first.T)} – ${formatTime(last.T)}`;
     }
 
+    function formatTemperature(value) {
+        if (typeof value !== 'number' || !Number.isFinite(value)) {
+            return '—';
+        }
+
+        return `${value.toFixed(1)} °C`;
+    }
+
+    function formatRangeSpan(from, to) {
+        const tsFrom = new Date(from);
+        const tsTo = new Date(to);
+        if (Number.isNaN(tsFrom.getTime()) || Number.isNaN(tsTo.getTime())) {
+            return '—';
+        }
+
+        const bShowDate = tsTo.getTime() - tsFrom.getTime() > 12 * 3600 * 1000;
+        const sFrom = bShowDate
+            ? `${pad2(tsFrom.getMonth() + 1)}-${pad2(tsFrom.getDate())} ${formatTime(tsFrom)}`
+            : formatTime(tsFrom);
+        const sTo = bShowDate
+            ? `${pad2(tsTo.getMonth() + 1)}-${pad2(tsTo.getDate())} ${formatTime(tsTo)}`
+            : formatTime(tsTo);
+        return `${sFrom} – ${sTo}`;
+    }
+
     function setText(id, value) {
         const element = $(id);
         if (element) {
@@ -215,9 +263,12 @@
         const plotHeight = height - pad.top - pad.bottom;
         const normalizedSeries = (series || []).map((item) => ({
             color: item.color,
-            areaOpacity: item.areaOpacity ?? 0.18,
+            areaOpacity: Number.isFinite(item.areaOpacity) ? item.areaOpacity : 0.1,
             points: (item.points || [])
-                .map((point) => ({ value: Number(point.v ?? point.V) }))
+                .map((point) => ({
+                    value: Number(point.v ?? point.V),
+                    time: Number(point.t ?? point.T)
+                }))
                 .filter((point) => Number.isFinite(point.value))
         }));
 
@@ -230,7 +281,7 @@
         }
 
         if (!drawable) {
-            svg.innerHTML = `${grid}<text class="chart-empty-label" x="${width / 2}" y="${height / 2 + 4}">等待采样数据…</text>`;
+            svg.innerHTML = `${grid}<text class="chart-empty-label" x="${width / 2}" y="${height / 2 + 4}">${escapeHtml((options && options.emptyText) || '等待采样数据…')}</text>`;
             return;
         }
 
@@ -239,6 +290,24 @@
         const maxLength = Math.max(...normalizedSeries.map((item) => item.points.length), 1);
         const stepX = maxLength > 1 ? plotWidth / (maxLength - 1) : 0;
 
+        let dDomainFrom = Number(options && options.from);
+        let dDomainTo = Number(options && options.to);
+        if (!Number.isFinite(dDomainFrom) || !Number.isFinite(dDomainTo) || dDomainTo <= dDomainFrom) {
+            const lstTimes = normalizedSeries
+                .flatMap((item) => item.points.map((point) => point.time))
+                .filter((time) => Number.isFinite(time));
+            if (lstTimes.length > 0) {
+                dDomainFrom = Math.min(...lstTimes);
+                dDomainTo = Math.max(...lstTimes);
+                if (dDomainTo <= dDomainFrom) {
+                    dDomainTo = dDomainFrom + 1;
+                }
+            } else {
+                dDomainFrom = Number.NaN;
+                dDomainTo = Number.NaN;
+            }
+        }
+
         let paths = '';
         normalizedSeries.forEach((item) => {
             if (item.points.length === 0) {
@@ -246,7 +315,9 @@
             }
 
             const coordinates = item.points.map((point, pointIndex) => {
-                const x = maxLength === 1 ? pad.left + plotWidth / 2 : pad.left + stepX * pointIndex;
+                const x = Number.isFinite(dDomainFrom) && Number.isFinite(dDomainTo) && Number.isFinite(point.time)
+                    ? pad.left + clamp((point.time - dDomainFrom) / (dDomainTo - dDomainFrom), 0, 1) * plotWidth
+                    : maxLength === 1 ? pad.left + plotWidth / 2 : pad.left + stepX * pointIndex;
                 const value = clamp(Number(point.value), 0, maxValue);
                 const y = pad.top + plotHeight - (value / maxValue) * plotHeight;
                 return [x, y];
@@ -255,7 +326,10 @@
             const line = coordinates.map((coordinate, index) => `${index === 0 ? 'M' : 'L'}${coordinate[0].toFixed(1)} ${coordinate[1].toFixed(1)}`).join(' ');
             const last = coordinates[coordinates.length - 1];
             const first = coordinates[0];
-            paths += `<path d="${line} L ${last[0].toFixed(1)} ${(pad.top + plotHeight).toFixed(1)} L ${first[0].toFixed(1)} ${(pad.top + plotHeight).toFixed(1)} Z" fill="${item.color}" fill-opacity="0.1" stroke="none"></path>`;
+            if (item.areaOpacity > 0) {
+                paths += `<path d="${line} L ${last[0].toFixed(1)} ${(pad.top + plotHeight).toFixed(1)} L ${first[0].toFixed(1)} ${(pad.top + plotHeight).toFixed(1)} Z" fill="${item.color}" fill-opacity="${item.areaOpacity}" stroke="none"></path>`;
+            }
+
             paths += `<path d="${line}" fill="none" stroke="${item.color}" stroke-width="2" stroke-linejoin="miter" stroke-linecap="butt" vector-effect="non-scaling-stroke"></path>`;
         });
 
@@ -436,9 +510,8 @@
         setText('cpuLogical', cpu.LogicalCores ?? '—');
         setText('cpuFreq', cpu.BaseFrequencyText || '—');
         setText('cpuArch', host.Architecture || '—');
-        setText('cpuRange', formatRange(cpu.History));
+        setText('cpuTemp', formatTemperature(cpu.TemperatureC));
         setGauge($('cpuRing'), $('cpuPct'), cpu.UsagePercent);
-        renderChart($('cpuChart'), [{ points: cpu.History || [], color: '#0070C0' }], { percent: true, chartId: 'cpu' });
 
         const memory = data.Memory || {};
         setText('memSub', `${formatBytes(memory.UsedBytes)} / ${formatBytes(memory.TotalBytes)}`);
@@ -447,23 +520,294 @@
         setText('memUsed', formatBytes(memory.UsedBytes));
         setText('memAvailable', formatBytes(memory.AvailableBytes));
         setText('memSwap', memory.SwapTotalBytes > 0 ? `${formatBytes(memory.SwapUsedBytes)} / ${formatBytes(memory.SwapTotalBytes)}` : '未启用');
-        setText('memRange', formatRange(memory.History));
         setGauge($('memRing'), $('memPct'), memory.UsagePercent);
-        renderChart($('memChart'), [{ points: memory.History || [], color: '#0070C0' }], { percent: true, chartId: 'memory' });
 
         const network = data.Network || {};
         setText('netRx', formatRate(network.RxBytesPerSec));
         setText('netTx', formatRate(network.TxBytesPerSec));
-        const networkHistory = network.History || [];
-        const peak = networkHistory.reduce((current, point) => Math.max(current, point.Rx || 0, point.Tx || 0), 0);
-        setText('netPeak', formatRate(peak));
-        setText('netRange', formatRange(networkHistory));
-        renderChart($('netChart'), [
-            { points: networkHistory.map((point) => ({ v: point.Rx })), color: '#0070C0' },
-            { points: networkHistory.map((point) => ({ v: point.Tx })), color: '#008272' }
-        ], { percent: false, chartId: 'network' });
 
         updateGpuPanels(data.Gpus || []);
+        renderTemperatureSummary(data.Gpus || []);
+        renderAllCharts();
+    }
+
+    function getEffectiveHistory() {
+        if (state.history) {
+            return state.history;
+        }
+
+        const oOverview = state.overview;
+        if (!oOverview) {
+            return null;
+        }
+
+        const cpu = oOverview.Cpu || {};
+        const memory = oOverview.Memory || {};
+        const network = oOverview.Network || {};
+        const lstTimes = []
+            .concat((cpu.History || []).map((point) => point.T))
+            .concat((memory.History || []).map((point) => point.T))
+            .concat((network.History || []).map((point) => point.T))
+            .filter((time) => Number.isFinite(time));
+
+        const tsTo = lstTimes.length > 0 ? Math.max(...lstTimes) : Date.now();
+        const tsFrom = lstTimes.length > 0 ? Math.min(...lstTimes) : tsTo - 10 * 60 * 1000;
+        return {
+            Range: '10m',
+            From: new Date(tsFrom).toISOString(),
+            To: new Date(tsTo).toISOString(),
+            ResolutionSeconds: oOverview.SampleIntervalSeconds || 2,
+            Cpu: cpu.History || [],
+            CpuTemperature: cpu.TemperatureHistory || [],
+            Memory: memory.History || [],
+            Network: network.History || [],
+            Gpus: (oOverview.Gpus || []).map((gpu) => ({
+                Id: gpu.Id,
+                Name: gpu.Name,
+                Usage: gpu.UsageHistory || [],
+                Vram: gpu.VramHistory || [],
+                Temperature: gpu.TemperatureHistory || []
+            }))
+        };
+    }
+
+    function renderAllCharts() {
+        if (!state.overview) {
+            return;
+        }
+
+        const oHistory = getEffectiveHistory();
+        if (!oHistory) {
+            return;
+        }
+
+        const tsFrom = new Date(oHistory.From).getTime();
+        const tsTo = new Date(oHistory.To).getTime();
+        const sRangeText = formatRangeSpan(oHistory.From, oHistory.To);
+
+        renderChart($('cpuChart'), [{ points: oHistory.Cpu, color: '#0070C0' }], {
+            percent: true,
+            chartId: 'cpu',
+            from: tsFrom,
+            to: tsTo
+        });
+        setText('cpuRange', sRangeText);
+
+        renderChart($('memChart'), [{ points: oHistory.Memory, color: '#0070C0' }], {
+            percent: true,
+            chartId: 'memory',
+            from: tsFrom,
+            to: tsTo
+        });
+        setText('memRange', sRangeText);
+
+        const lstNetworkHistory = oHistory.Network || [];
+        renderChart($('netChart'), [
+            {
+                points: lstNetworkHistory.map((point) => ({ t: point.T, v: point.Rx })),
+                color: '#0070C0'
+            },
+            {
+                points: lstNetworkHistory.map((point) => ({ t: point.T, v: point.Tx })),
+                color: '#008272'
+            }
+        ], {
+            percent: false,
+            chartId: 'network',
+            from: tsFrom,
+            to: tsTo
+        });
+        const dPeak = lstNetworkHistory.reduce((dCurrent, point) => Math.max(dCurrent, point.Rx || 0, point.Tx || 0), 0);
+        const oCurrentNetwork = state.overview.Network || {};
+        setText('netPeak', formatRate(Math.max(dPeak, oCurrentNetwork.RxBytesPerSec || 0, oCurrentNetwork.TxBytesPerSec || 0)));
+        setText('netRange', sRangeText);
+
+        const lstTemperatureSeries = [];
+        if ((oHistory.CpuTemperature || []).length > 0) {
+            lstTemperatureSeries.push({ points: oHistory.CpuTemperature, color: TEMPERATURE_COLORS[0], areaOpacity: 0 });
+        }
+
+        (state.overview.Gpus || []).forEach((gpu, index) => {
+            const oGpuHistory = (oHistory.Gpus || []).find((item) => item.Id === gpu.Id);
+            if (oGpuHistory && (oGpuHistory.Temperature || []).length > 0) {
+                lstTemperatureSeries.push({
+                    points: oGpuHistory.Temperature,
+                    color: TEMPERATURE_COLORS[(index + 1) % TEMPERATURE_COLORS.length],
+                    areaOpacity: 0
+                });
+            }
+        });
+
+        renderChart($('tempChart'), lstTemperatureSeries, {
+            percent: false,
+            chartId: 'temperature',
+            from: tsFrom,
+            to: tsTo,
+            emptyText: hasAnyTemperature(state.overview)
+                ? '该时间范围内暂无温度数据'
+                : '该设备未公开温度传感器'
+        });
+        setText('tempRange', sRangeText);
+    }
+
+    function hasAnyTemperature(oOverview) {
+        if (!oOverview) {
+            return false;
+        }
+
+        if (oOverview.Cpu && typeof oOverview.Cpu.TemperatureC === 'number' && Number.isFinite(oOverview.Cpu.TemperatureC)) {
+            return true;
+        }
+
+        return (oOverview.Gpus || []).some((gpu) => typeof gpu.TemperatureC === 'number' && Number.isFinite(gpu.TemperatureC));
+    }
+
+    function renderTemperatureSummary(gpus) {
+        const oOverview = state.overview;
+        if (!oOverview) {
+            return;
+        }
+
+        const container = $('tempStats');
+        const legend = $('tempLegend');
+        if (!container || !legend) {
+            return;
+        }
+
+        container.innerHTML = '';
+        legend.innerHTML = '';
+
+        const addTemperatureStat = (label, value, name, color) => {
+            const block = document.createElement('div');
+            block.className = 'temp-stat';
+            if (typeof value !== 'number' || !Number.isFinite(value)) {
+                block.classList.add('is-unavailable');
+            }
+
+            const title = document.createElement('span');
+            title.textContent = label;
+            const strong = document.createElement('strong');
+            strong.textContent = formatTemperature(value);
+            const small = document.createElement('small');
+            small.textContent = name || '';
+            block.append(title, strong, small);
+            container.appendChild(block);
+
+            const legendItem = document.createElement('span');
+            const dot = document.createElement('i');
+            dot.className = 'legend-dot';
+            dot.style.background = color;
+            legendItem.append(dot, document.createTextNode(label));
+            legend.appendChild(legendItem);
+        };
+
+        addTemperatureStat(
+            'CPU',
+            oOverview.Cpu ? oOverview.Cpu.TemperatureC : null,
+            oOverview.Cpu && oOverview.Cpu.TemperatureC == null ? '温度传感器不可用' : '处理器',
+            TEMPERATURE_COLORS[0]
+        );
+        (gpus || []).forEach((gpu, index) => {
+            addTemperatureStat(
+                `GPU ${index + 1}`,
+                gpu.TemperatureC,
+                gpu.Name || '',
+                TEMPERATURE_COLORS[(index + 1) % TEMPERATURE_COLORS.length]
+            );
+        });
+    }
+
+    /* ------------------------------------------------------------ history range */
+
+    function updateRangeButtons() {
+        $$('.range-btn').forEach((button) => {
+            button.classList.toggle('is-active', button.dataset.range === state.range);
+        });
+    }
+
+    function scheduleHistoryPolling() {
+        if (state.historyTimer) {
+            window.clearInterval(state.historyTimer);
+        }
+
+        const iPollMs = RANGE_POLL_MS[state.range] || 15000;
+        state.historyTimer = window.setInterval(() => fetchHistory(), iPollMs);
+    }
+
+    async function fetchHistory() {
+        if (state.historyInFlight) {
+            state.historyPending = true;
+            return;
+        }
+
+        const sRequestedRange = state.range;
+        state.historyInFlight = true;
+        setText('rangeStatus', '加载历史数据…');
+        try {
+            const data = await requestJson(`/api/history?range=${encodeURIComponent(sRequestedRange)}`);
+            if (state.range === sRequestedRange) {
+                state.history = data;
+                renderAllCharts();
+                if (state.overview) {
+                    renderTemperatureSummary(state.overview.Gpus || []);
+                    updateGpuPanels(state.overview.Gpus || []);
+                }
+
+                setText('rangeStatus', `${RANGE_LABELS[state.range] || state.range} · ${data.ResolutionSeconds ?? '—'} 秒/点 · 更新于 ${formatTime(new Date())}`);
+            }
+        } catch (error) {
+            setText('rangeStatus', '历史数据加载失败');
+        } finally {
+            state.historyInFlight = false;
+            if (state.historyPending) {
+                state.historyPending = false;
+                fetchHistory();
+            }
+        }
+    }
+
+    function selectRange(sRange, bFetch = true) {
+        if (!Object.prototype.hasOwnProperty.call(RANGE_LABELS, sRange)) {
+            return;
+        }
+
+        state.range = sRange;
+        try {
+            window.localStorage.setItem('dashboard.historyRange', sRange);
+        } catch {
+            // localStorage 可能被浏览器禁用。
+        }
+
+        updateRangeButtons();
+        if (bFetch) {
+            fetchHistory();
+            scheduleHistoryPolling();
+        }
+    }
+
+    function wireRangeControls() {
+        const sSavedRange = (() => {
+            try {
+                return window.localStorage.getItem('dashboard.historyRange');
+            } catch {
+                return null;
+            }
+        })();
+
+        if (sSavedRange && Object.prototype.hasOwnProperty.call(RANGE_LABELS, sSavedRange)) {
+            state.range = sSavedRange;
+        }
+
+        updateRangeButtons();
+        $$('.range-btn').forEach((button) => {
+            button.addEventListener('click', () => {
+                if (button.dataset.range === state.range) {
+                    return;
+                }
+
+                selectRange(button.dataset.range);
+            });
+        });
     }
 
     /* ------------------------------------------------------------ GPU panels */
@@ -504,7 +848,7 @@
                 <div class="gpu-stats">
                     <div class="gpu-stat"><span>显存使用</span><strong data-ref="vramUsage">—</strong></div>
                     <div class="gpu-stat"><span>显存总量</span><strong data-ref="vramTotal">—</strong></div>
-                    <div class="gpu-stat"><span>驱动版本</span><strong data-ref="driver">—</strong></div>
+                    <div class="gpu-stat"><span>温度</span><strong data-ref="temperature">—</strong></div>
                     <div class="gpu-stat"><span>总线位置</span><strong data-ref="bus">—</strong></div>
                 </div>
             </div>
@@ -570,14 +914,21 @@
             setGauge(refs.vramRing, refs.vramText, gpu.VramUsagePercent, 314.16);
             setTextElement(refs.vramUsage, gpu.TotalVramBytes > 0 ? `${formatBytes(gpu.UsedVramBytes)} / ${formatBytes(gpu.TotalVramBytes)}` : '不可用');
             setTextElement(refs.vramTotal, gpu.TotalVramBytes > 0 ? formatBytes(gpu.TotalVramBytes) : '未知');
-            setTextElement(refs.driver, gpu.DriverVersion || '未知');
+            setTextElement(refs.temperature, formatTemperature(gpu.TemperatureC));
             setTextElement(refs.bus, gpu.BusId || '—');
-            setTextElement(refs.range, formatRange(gpu.UsageHistory));
 
+            const oHistory = getEffectiveHistory();
+            const oGpuHistory = oHistory ? (oHistory.Gpus || []).find((item) => item.Id === gpu.Id) : null;
+            const lstUsage = oGpuHistory && oGpuHistory.Usage.length > 0 ? oGpuHistory.Usage : (gpu.UsageHistory || []);
+            const lstVram = oGpuHistory && oGpuHistory.Vram.length > 0 ? oGpuHistory.Vram : (gpu.VramHistory || []);
+            const tsFrom = oHistory ? new Date(oHistory.From).getTime() : undefined;
+            const tsTo = oHistory ? new Date(oHistory.To).getTime() : undefined;
+
+            setTextElement(refs.range, oHistory ? formatRangeSpan(oHistory.From, oHistory.To) : formatRange(lstUsage));
             renderChart(refs.chart, [
-                { points: gpu.UsageHistory || [], color: '#0070C0' },
-                { points: gpu.VramHistory || [], color: '#008272' }
-            ], { percent: true, chartId: panel.dataset.chartId });
+                { points: lstUsage, color: '#0070C0' },
+                { points: lstVram, color: '#008272' }
+            ], { percent: true, chartId: panel.dataset.chartId, from: tsFrom, to: tsTo });
         });
     }
 
@@ -645,6 +996,10 @@
     function createVolumeCard(volume) {
         const card = document.createElement('div');
         card.className = 'volume-card';
+        card.tabIndex = 0;
+        card.setAttribute('role', 'button');
+        card.title = '点击查看磁盘详细信息';
+        card.setAttribute('aria-label', `查看 ${volume.Name || volume.MountPoint} 的详细信息`);
         const badge = driveBadge(volume);
         const usage = Number.isFinite(volume.UsagePercent) ? clamp(volume.UsagePercent, 0, 100) : 0;
         const usageClass = usage >= 90 ? ' is-critical' : usage >= 75 ? ' is-warn' : '';
@@ -665,10 +1020,142 @@
             <div class="usage-bar${usageClass}"><i style="width:${Math.max(usage, 0.6).toFixed(2)}%"></i></div>
             <div class="volume-foot">
                 <span>已用 <strong>${formatBytes(volume.UsedBytes)}</strong> / ${formatBytes(volume.TotalBytes)}</span>
-                <span>可用 ${formatBytes(volume.FreeBytes)}</span>
+                <span class="volume-detail">详情 ›</span>
             </div>
         `;
+        const openDetail = () => openDiskDetail(volume);
+        card.addEventListener('click', openDetail);
+        card.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                openDetail();
+            }
+        });
         return card;
+    }
+
+    async function openDiskDetail(volume) {
+        setText('diskDetailTitle', volume.Name || volume.MountPoint || '磁盘详细信息');
+        const loading = $('diskDetailLoading');
+        const content = $('diskDetailContent');
+        loading.hidden = false;
+        loading.textContent = '正在读取磁盘与 SMART 信息…';
+        content.hidden = true;
+        openModal('diskModal');
+
+        try {
+            const data = await requestJson('/api/disks/detail', {
+                method: 'POST',
+                body: JSON.stringify({ Device: volume.Device, MountPoint: volume.MountPoint })
+            });
+
+            if (!data || !data.Success) {
+                loading.textContent = (data && data.Message) || '读取磁盘详细信息失败。';
+                return;
+            }
+
+            renderDiskDetail(data);
+        } catch (error) {
+            loading.textContent = error.message || '读取磁盘详细信息失败。';
+        }
+    }
+
+    function renderDiskDetail(data) {
+        const volume = data.Volume || {};
+        const smart = data.Smart || {};
+        $('diskDetailLoading').hidden = true;
+        $('diskDetailContent').hidden = false;
+        setText('diskDetailTitle', volume.Name || volume.MountPoint || '磁盘详细信息');
+
+        const basicGrid = $('diskBasicGrid');
+        basicGrid.innerHTML = '';
+        addDetailItem(basicGrid, '挂载点 / 盘符', volume.MountPoint || volume.Name || '—');
+        addDetailItem(basicGrid, '设备节点路径', data.DevicePath || volume.Device || '—');
+        addDetailItem(basicGrid, '物理设备', data.PhysicalDevice || volume.Device || '—');
+        addDetailItem(basicGrid, '型号', volume.Model || smart.Model || '未知型号');
+        addDetailItem(basicGrid, '卷标', volume.Label || '—');
+        addDetailItem(basicGrid, '文件系统', volume.FsType || '—');
+        addDetailItem(basicGrid, '总容量', formatBytes(volume.TotalBytes));
+        addDetailItem(basicGrid, '已使用 / 可用', `${formatBytes(volume.UsedBytes)} / ${formatBytes(volume.FreeBytes)}`);
+        addDetailItem(basicGrid, '占用率', formatPercent(volume.UsagePercent));
+        addDetailItem(basicGrid, '驱动器类型', volume.DriveType || '—');
+        addDetailItem(basicGrid, '介质类型', smart.MediaType || '—');
+        addDetailItem(basicGrid, '总线类型', smart.BusType || '—');
+
+        const smartGrid = $('diskSmartGrid');
+        smartGrid.innerHTML = '';
+        addDetailItem(smartGrid, '健康状态', smart.Health || '未知');
+        addDetailItem(smartGrid, '温度', formatTemperature(smart.TemperatureC));
+        addDetailItem(smartGrid, '通电时长', formatPowerOnHours(smart.PowerOnHours));
+        addDetailItem(smartGrid, '磨损度', typeof smart.WearPercent === 'number' ? `${smart.WearPercent.toFixed(0)}%` : '—');
+        addDetailItem(smartGrid, '序列号', smart.SerialNumber || '—');
+        addDetailItem(smartGrid, '固件版本', smart.FirmwareVersion || '—');
+        addDetailItem(smartGrid, '读取错误', smart.ReadErrors != null ? String(smart.ReadErrors) : '—');
+        addDetailItem(smartGrid, '写入错误', smart.WriteErrors != null ? String(smart.WriteErrors) : '—');
+
+        const message = $('diskSmartMessage');
+        if (smart.Message) {
+            message.textContent = smart.Message;
+            message.hidden = false;
+        } else {
+            message.textContent = '';
+            message.hidden = true;
+        }
+
+        const attributes = Array.isArray(smart.Attributes) ? smart.Attributes : [];
+        const attributeWrap = $('diskAttributeWrap');
+        const attributeBody = $('diskAttributes');
+        attributeBody.innerHTML = '';
+        if (attributes.length > 0) {
+            attributes.forEach((attribute) => {
+                const row = document.createElement('tr');
+                const values = [
+                    attribute.Id != null ? String(attribute.Id) : '—',
+                    attribute.Name || '—',
+                    attribute.Value != null ? String(attribute.Value) : '—',
+                    attribute.Worst != null ? String(attribute.Worst) : '—',
+                    attribute.Threshold != null ? String(attribute.Threshold) : '—',
+                    attribute.Raw || '—',
+                    attribute.WhenFailed || '正常'
+                ];
+                values.forEach((value) => {
+                    const cell = document.createElement('td');
+                    cell.textContent = value;
+                    row.appendChild(cell);
+                });
+                attributeBody.appendChild(row);
+            });
+            attributeWrap.hidden = false;
+        } else {
+            attributeWrap.hidden = true;
+        }
+    }
+
+    function addDetailItem(container, label, value) {
+        const item = document.createElement('div');
+        item.className = 'detail-item';
+        const title = document.createElement('span');
+        title.textContent = label;
+        const strong = document.createElement('strong');
+        strong.textContent = value ?? '—';
+        strong.title = value ?? '';
+        item.append(title, strong);
+        container.appendChild(item);
+    }
+
+    function formatPowerOnHours(value) {
+        if (typeof value !== 'number' || !Number.isFinite(value)) {
+            return '—';
+        }
+
+        const total = Math.max(0, Math.round(value));
+        if (total < 24) {
+            return `${total} 小时`;
+        }
+
+        const days = Math.floor(total / 24);
+        const hours = total % 24;
+        return `${days} 天 ${hours} 小时`;
     }
 
     function driveBadge(volume) {
@@ -1066,6 +1553,8 @@
 
         $('mountCloseX').addEventListener('click', () => closeModal('mountModal'));
         $('mountCancel').addEventListener('click', () => closeModal('mountModal'));
+        $('diskClose').addEventListener('click', () => closeModal('diskModal'));
+        $('diskCloseX').addEventListener('click', () => closeModal('diskModal'));
         $('mountSubmit').addEventListener('click', submitMount);
         $('mountName').addEventListener('input', (event) => {
             const cleaned = event.target.value.replace(/[^A-Za-z0-9._-]/g, '').replace(/^[.-]+/, '');
@@ -1155,15 +1644,19 @@
     function init() {
         wireNavigation();
         wireModals();
+        wireRangeControls();
         updateClock();
         window.setInterval(updateClock, 1000);
 
         renderChart($('cpuChart'), [], { percent: true, chartId: 'cpu' });
         renderChart($('memChart'), [], { percent: true, chartId: 'memory' });
         renderChart($('netChart'), [], { percent: false, chartId: 'network' });
+        renderChart($('tempChart'), [], { percent: false, chartId: 'temperature', emptyText: '等待温度数据…' });
 
         switchPage(currentPageFromHash(), false);
         fetchOverview();
+        fetchHistory();
+        scheduleHistoryPolling();
         fetchTools();
         state.overviewTimer = window.setInterval(fetchOverview, 2000);
         state.diskTimer = window.setInterval(() => {

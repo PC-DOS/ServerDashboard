@@ -621,6 +621,114 @@ code {
     font-variant-numeric: tabular-nums;
 }
 
+/* ---------------------------------------------------------- range / temperature */
+
+.range-bar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 14px;
+}
+
+.range-label {
+    color: var(--muted);
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+}
+
+.range-options {
+    display: flex;
+}
+
+.range-btn {
+    height: 28px;
+    padding: 0 12px;
+    border: 1px solid var(--line-strong);
+    border-left: 0;
+    background: #FFFFFF;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.range-btn:first-child {
+    border-left: 1px solid var(--line-strong);
+}
+
+.range-btn:hover {
+    background: var(--panel);
+}
+
+.range-btn.is-active {
+    border-color: var(--blue);
+    background: var(--blue);
+    color: #FFFFFF;
+}
+
+.range-status {
+    margin-left: auto;
+    color: var(--muted);
+    font-size: 10px;
+    white-space: nowrap;
+}
+
+.temp-stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1px;
+    margin: 12px 0 4px;
+    background: var(--line);
+    border: 1px solid var(--line);
+}
+
+.temp-stat {
+    flex: 1 1 155px;
+    padding: 9px 14px;
+    background: #FFFFFF;
+}
+
+.temp-stat > span {
+    display: block;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 9px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-overflow: ellipsis;
+    text-transform: uppercase;
+    white-space: nowrap;
+}
+
+.temp-stat strong {
+    display: block;
+    color: var(--blue-deep);
+    font-size: 22px;
+    font-weight: 300;
+    font-variant-numeric: tabular-nums;
+}
+
+.temp-stat small {
+    color: var(--muted);
+    font-size: 10px;
+}
+
+.temp-stat.is-unavailable strong {
+    color: var(--muted);
+}
+
+.temp-legend {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+}
+
+.chart-temp .chart-svg {
+    height: 118px;
+}
+
 /* ---------------------------------------------------------- charts */
 
 .chart-meta {
@@ -1041,6 +1149,12 @@ code {
     padding: 14px 15px 13px;
     background: #FFFFFF;
     border: 1px solid var(--line);
+    cursor: pointer;
+}
+
+.volume-card:focus-visible {
+    outline: 2px solid var(--blue);
+    outline-offset: -2px;
 }
 
 .volume-card:hover {
@@ -1149,6 +1263,12 @@ code {
     color: var(--blue);
     font-size: 12px;
     font-weight: 700;
+}
+
+.volume-detail {
+    color: var(--blue);
+    font-size: 10.5px;
+    font-weight: 600;
 }
 
 /* ---------------------------------------------------------- tables */
@@ -1732,6 +1852,105 @@ code {
     word-break: break-word;
 }
 
+/* ---------------------------------------------------------- disk detail */
+
+.modal-disk {
+    width: min(840px, 100%);
+}
+
+.disk-loading {
+    padding: 28px;
+    background: var(--panel);
+    color: var(--muted);
+    font-size: 12px;
+    text-align: center;
+}
+
+.detail-section {
+    margin-bottom: 18px;
+}
+
+.detail-section:last-child {
+    margin-bottom: 0;
+}
+
+.detail-section h4 {
+    margin: 0 0 8px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--line);
+    color: var(--blue);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+}
+
+.detail-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1px;
+    background: var(--line);
+    border: 1px solid var(--line);
+}
+
+.detail-item {
+    min-width: 0;
+    padding: 8px 11px;
+    background: #FFFFFF;
+}
+
+.detail-item.full {
+    grid-column: 1 / -1;
+}
+
+.detail-item span {
+    display: block;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 9px;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-overflow: ellipsis;
+    text-transform: uppercase;
+    white-space: nowrap;
+}
+
+.detail-item strong {
+    display: block;
+    overflow: hidden;
+    color: var(--ink);
+    font-size: 12px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.detail-message {
+    margin: 10px 0 0;
+    padding: 8px 10px;
+    background: var(--panel);
+    border-left: 4px solid var(--blue);
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.55;
+}
+
+.modal-disk .table-wrap {
+    max-height: 260px;
+    overflow: auto;
+    border: 1px solid var(--line);
+}
+
+.modal-disk .data-table th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+}
+
+.modal-disk .data-table td {
+    font-size: 11px;
+    padding: 7px 10px;
+}
+
 /* ---------------------------------------------------------- toasts */
 
 .toast-host {
@@ -1913,6 +2132,21 @@ code {
 }
 
 @media (max-width: 640px) {
+    .range-bar {
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+
+    .range-status {
+        width: 100%;
+        margin-left: 0;
+    }
+
+    .range-btn {
+        padding: 0 9px;
+        font-size: 10.5px;
+    }
+
     .host-strip,
     .summary-grid {
         grid-template-columns: 1fr;
@@ -1969,6 +2203,10 @@ code {
 
     .volume-grid,
     .tool-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .detail-grid {
         grid-template-columns: 1fr;
     }
 

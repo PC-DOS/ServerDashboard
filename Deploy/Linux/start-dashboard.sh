@@ -11,15 +11,15 @@ install_dependencies() {
     fi
 
     if command -v apt-get >/dev/null 2>&1; then
-        echo "[INFO] Installing util-linux (mount/lsblk) and pciutils (lspci)..."
+        echo "[INFO] Installing util-linux (mount/lsblk), pciutils (lspci) and smartmontools (SMART)..."
         apt-get update
-        DEBIAN_FRONTEND=noninteractive apt-get install -y util-linux pciutils
+        DEBIAN_FRONTEND=noninteractive apt-get install -y util-linux pciutils smartmontools
     elif command -v dnf >/dev/null 2>&1; then
-        dnf install -y util-linux pciutils
+        dnf install -y util-linux pciutils smartmontools
     elif command -v yum >/dev/null 2>&1; then
-        yum install -y util-linux pciutils
+        yum install -y util-linux pciutils smartmontools
     else
-        echo "[WARN] Unsupported package manager. Please install util-linux and pciutils manually." >&2
+        echo "[WARN] Unsupported package manager. Please install util-linux, pciutils and smartmontools manually." >&2
     fi
 
     echo "[INFO] Optional: install the NVIDIA driver package (provides nvidia-smi) for GPU metrics."
@@ -39,6 +39,7 @@ if [[ "${1:-}" == "--check" ]]; then
     echo "Root         : $([[ "${EUID}" -eq 0 ]] && echo yes || echo no)"
     echo "mount        : $(command -v mount || echo missing)"
     echo "lsblk        : $(command -v lsblk || echo missing)"
+    echo "smartctl     : $(command -v smartctl || echo 'not installed (optional)')"
     echo "lspci        : $(command -v lspci || echo 'not installed (optional)')"
     echo "nvidia-smi   : $(command -v nvidia-smi || echo 'not installed (optional)')"
     echo "Config.cfg   : $([[ -f Config.cfg ]] && echo present || echo 'will be created on first start')"

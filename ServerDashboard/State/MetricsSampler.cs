@@ -60,6 +60,7 @@ public sealed class MetricsSampler : BackgroundService
             try
             {
                 double dCpuUsage = oMetrics.ReadCpuUsage();
+                double? dCpuTemperature = oMetrics.ReadCpuTemperature();
                 MemoryReading oMemory = oMetrics.ReadMemory();
                 IReadOnlyList<GpuReading> lstGpus = oGpuCollector.GetGpus();
                 (long lReceived, long lSent) oTotals = oMetrics.ReadNetworkTotals();
@@ -91,6 +92,7 @@ public sealed class MetricsSampler : BackgroundService
                 {
                     Timestamp = tsNow,
                     CpuUsagePercent = Math.Clamp(dCpuUsage, 0, 100),
+                    CpuTemperatureC = dCpuTemperature,
                     Memory = oMemory,
                     Gpus = lstGpus.ToList(),
                     ReceivedBytesPerSecond = Math.Max(0, dRxRate),
