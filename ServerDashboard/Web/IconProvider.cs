@@ -3,14 +3,14 @@ using System.Reflection;
 namespace ServerDashboard.Web;
 
 /// <summary>
-/// 图标解析：优先读取程序目录 Icons/FavIcons 下的自定义文件，其次读取内嵌图标，最后回退到 settings.png。
+/// 图标解析：优先读取程序目录 Icons/FavIcons 下的自定义文件，其次读取内嵌图标，最后回退到 controlpanel.png。
 /// 只允许访问 Icons 与 FavIcons 两个子目录，防止通过图标接口读取任意文件。
 /// </summary>
 public sealed class IconProvider
 {
     private const string IconResourcePrefix = "ServerDashboard.Assets.Icons.";
     private const string FavIconResourcePrefix = "ServerDashboard.Assets.FavIcons.";
-    private const string FallbackFileName = "settings.png";
+    private const string FallbackFileName = "controlpanel.png";
 
     private readonly string sIconsDirectory;
     private readonly string sFavIconsDirectory;

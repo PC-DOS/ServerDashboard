@@ -179,7 +179,7 @@ sudo ./uninstall-service.sh
 {
     "Port": 5245,
     "Title": "运维看板",
-    "Icon": "Icons/settings.png",
+    "Icon": "Icons/controlpanel.png",
     "FavIcon": "FavIcons/FavIcon.png",
     "Notification": "",
     "TrafficControl": 2,
@@ -207,7 +207,7 @@ sudo ./uninstall-service.sh
 | --- | --- | --- |
 | `Port` | int | 监听端口，1–65535。仅在启动时生效；运行中修改并重载会被忽略，需重启。 |
 | `Title` | string | 网页顶部与浏览器标题栏标题。为空时回退为“运维看板”。 |
-| `Icon` | string | 页面品牌图标路径，例如 `Icons/settings.png`。为空、非法或文件不存在时使用内置 `settings.png`。 |
+| `Icon` | string | 页面品牌图标路径，默认 `Icons/controlpanel.png`。为空时回退到该默认路径；文件不存在或无法解析时也使用内置 `controlpanel.png`。 |
 | `FavIcon` | string | 浏览器标题栏/选项卡 FavIcon 路径，例如 `FavIcons/FavIcon.png`；该默认文件已内嵌。为空时回退到 `Icon`。 |
 | `Notification` | string | 主页顶部运维通知。为空或未定义时不显示。 |
 | `TrafficControl` | int | 单个 IP 每秒最多可提交的命令数量；`<= 0` 表示不限制。 |
@@ -257,11 +257,11 @@ fail2ban-client unban 1.2.3.4
 
 ### 5.3 自定义图标
 
-- 默认配置引用 `Icons/lock.png`、`Icons/settings.png` 等参考图标；这些图标及默认 `FavIcons/FavIcon.png` 都已内嵌在可执行文件中，因此单文件发布、没有 `FavIcons` 目录时也能正常显示。
+- 默认配置引用 `Icons/controlpanel.png`、`Icons/lock.png` 等参考图标；这些图标及默认 `FavIcons/FavIcon.png` 都已内嵌在可执行文件中，因此单文件发布、没有 `FavIcons` 目录时也能正常显示。
 - `Icon` 用于页面品牌图标；`FavIcon` 专用于浏览器标题栏/选项卡。二者相互独立，`FavIcon` 为空时才回退到 `Icon`。
 - 若希望使用自己的图标，在可执行文件同目录创建 `Icons` 或 `FavIcons` 文件夹，放入 PNG/JPG/GIF/WebP/ICO 文件，并在 `Config.cfg` 中填写相对路径（例如 `Icons/MyIcon.png`、`FavIcons/MyFavIcon.png`）。
 - 发布包**不会**自动附带 `FavIcons` 目录；默认 FavIcon 已内嵌，自定义时再手动创建该目录即可。
-- 磁盘上的同名文件优先于内嵌图标；文件不存在或路径非法时自动回退到内嵌 `settings.png`。
+- 磁盘上的同名文件优先于内嵌图标；`Icon` 为空时回退到 `Icons/controlpanel.png`，指定文件不存在或无法解析时也最后回退到内嵌 `controlpanel.png`。
 - 图标接口只允许访问 `Icons` 与 `FavIcons` 目录，禁止 `..` 路径穿越和符号链接。
 
 ### 5.4 重载行为

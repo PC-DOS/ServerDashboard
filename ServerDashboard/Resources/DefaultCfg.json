@@ -1,7 +1,7 @@
 {
     "Port" : 5245,
     "Title" : "运维看板",
-    "Icon" : "Icons/settings.png",
+    "Icon" : "Icons/controlpanel.png",
     "FavIcon" : "FavIcons/FavIcon.png",
     "Notification" : "",
     "TrafficControl" : 2,

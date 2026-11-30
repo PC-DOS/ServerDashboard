@@ -7,7 +7,7 @@ public sealed class DashboardConfig
 {
     public int Port { get; set; } = 5245;
     public string Title { get; set; } = "运维看板";
-    public string Icon { get; set; } = "Icons/settings.png";
+    public string Icon { get; set; } = "Icons/controlpanel.png";
     public string FavIcon { get; set; } = string.Empty;
     public string? Notification { get; set; }
     public int TrafficControl { get; set; }

@@ -187,10 +187,10 @@ public sealed class ConfigService : IDisposable
             oConfig.Title = oConfig.Title[..120];
         }
 
-        oConfig.Icon = string.IsNullOrWhiteSpace(oConfig.Icon) ? "Icons/settings.png" : oConfig.Icon.Trim();
+        oConfig.Icon = string.IsNullOrWhiteSpace(oConfig.Icon) ? "Icons/controlpanel.png" : oConfig.Icon.Trim();
         if (oConfig.Icon.Length > 512)
         {
-            oConfig.Icon = "Icons/settings.png";
+            oConfig.Icon = "Icons/controlpanel.png";
         }
 
         oConfig.FavIcon = string.IsNullOrWhiteSpace(oConfig.FavIcon) ? oConfig.Icon : oConfig.FavIcon.Trim();
