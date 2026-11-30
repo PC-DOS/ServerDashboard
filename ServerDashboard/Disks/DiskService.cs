@@ -7,41 +7,150 @@ using ServerDashboard.Security;
 
 namespace ServerDashboard.Disks;
 
-/// <summary>磁盘信息采集门面，带 3 秒缓存，避免 Web 轮询频繁调用系统命令。</summary>
+/// <summary>磁盘信息采集门面：异步采集、超时保护、缓存与 stale-while-revalidate。</summary>
 public sealed class DiskService
 {
+    private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan SnapshotTimeout = TimeSpan.FromSeconds(4);
+
     private readonly AppLogger oLogger;
-    private readonly object oLock = new();
+    private readonly object oStateLock = new();
     private DiskSnapshot? oCachedSnapshot;
-    private DateTime tsCachedAt = DateTime.MinValue;
+    private DateTimeOffset tsCachedAt = DateTimeOffset.MinValue;
+    private Task<DiskSnapshot>? oRefreshTask;
+    private int iCacheGeneration;
 
     public DiskService(AppLogger oLogger)
     {
         this.oLogger = oLogger;
     }
 
-    public DiskSnapshot GetSnapshot(bool bForceRefresh = false)
+    /// <summary>
+    /// 获取磁盘快照。普通轮询命中缓存立即返回；缓存过期时返回旧快照并在后台刷新。
+    /// 强制刷新或首次加载时会等待一次有超时上限的采集。
+    /// </summary>
+    public async Task<DiskSnapshot> GetSnapshotAsync(bool bForceRefresh = false, CancellationToken oCancellationToken = default)
     {
-        lock (oLock)
+        DiskSnapshot? oCached;
+        bool bFresh;
+        lock (oStateLock)
         {
-            if (!bForceRefresh && oCachedSnapshot != null && DateTime.UtcNow - tsCachedAt < TimeSpan.FromSeconds(3))
+            oCached = oCachedSnapshot;
+            bFresh = oCached != null && DateTimeOffset.UtcNow - tsCachedAt < CacheTtl;
+        }
+
+        if (!bForceRefresh && bFresh)
+        {
+            return oCached!;
+        }
+
+        Task<DiskSnapshot> oRefresh;
+        lock (oStateLock)
+        {
+            if (oRefreshTask == null || oRefreshTask.IsCompleted)
             {
-                return oCachedSnapshot;
+                int iGeneration = iCacheGeneration;
+                oRefreshTask = RefreshAsync(iGeneration);
             }
 
-            DiskSnapshot oSnapshot = OperatingSystem.IsLinux() ? BuildLinuxSnapshot() : BuildWindowsSnapshot();
-            oCachedSnapshot = oSnapshot;
-            tsCachedAt = DateTime.UtcNow;
-            return oSnapshot;
+            oRefresh = oRefreshTask;
         }
+
+        if (!bForceRefresh && oCached != null)
+        {
+            return oCached;
+        }
+
+        return await oRefresh.WaitAsync(oCancellationToken).ConfigureAwait(false);
     }
 
     public void Invalidate()
     {
-        lock (oLock)
+        lock (oStateLock)
         {
+            iCacheGeneration++;
             oCachedSnapshot = null;
-            tsCachedAt = DateTime.MinValue;
+            tsCachedAt = DateTimeOffset.MinValue;
+            oRefreshTask = null;
+        }
+    }
+
+    private async Task<DiskSnapshot> RefreshAsync(int iGeneration)
+    {
+        try
+        {
+            using CancellationTokenSource oCts = new(SnapshotTimeout);
+            Stopwatch oStopwatch = Stopwatch.StartNew();
+            DiskSnapshot oSnapshot = OperatingSystem.IsLinux()
+                ? await BuildLinuxSnapshotAsync(oCts.Token).ConfigureAwait(false)
+                : await Task.Run(BuildWindowsSnapshot, oCts.Token).WaitAsync(oCts.Token).ConfigureAwait(false);
+            oStopwatch.Stop();
+
+            if (oStopwatch.ElapsedMilliseconds >= 1000)
+            {
+                oLogger.Warn($"磁盘枚举耗时 {oStopwatch.ElapsedMilliseconds} ms");
+            }
+
+            lock (oStateLock)
+            {
+                if (iGeneration == iCacheGeneration)
+                {
+                    oCachedSnapshot = oSnapshot;
+                    tsCachedAt = DateTimeOffset.UtcNow;
+                }
+            }
+
+            return oSnapshot;
+        }
+        catch (OperationCanceledException)
+        {
+            oLogger.Warn("磁盘枚举超时，返回缓存或空快照");
+            return GetFallbackSnapshot(iGeneration, "磁盘枚举超时（lsblk / 容量读取未在限定时间内完成）。");
+        }
+        catch (Exception oException)
+        {
+            oLogger.Error("枚举磁盘信息失败", oException);
+            return GetFallbackSnapshot(iGeneration, "枚举磁盘信息失败，请查看运行日志。");
+        }
+        finally
+        {
+            lock (oStateLock)
+            {
+                if (iGeneration == iCacheGeneration)
+                {
+                    oRefreshTask = null;
+                }
+            }
+        }
+    }
+
+    private DiskSnapshot GetFallbackSnapshot(int iGeneration, string sNote)
+    {
+        lock (oStateLock)
+        {
+            if (oCachedSnapshot != null)
+            {
+                return oCachedSnapshot;
+            }
+
+            DiskSnapshot oSnapshot = new()
+            {
+                RefreshedAt = DateTimeOffset.Now,
+                IsLinux = OperatingSystem.IsLinux(),
+                IsElevated = PrivilegeCheck.IsElevated(),
+                IsSupported = false,
+                Note = sNote,
+                Volumes = new List<MountedVolume>(),
+                UnmountedDevices = new List<UnmountedDevice>()
+            };
+
+            if (iGeneration == iCacheGeneration)
+            {
+                oCachedSnapshot = oSnapshot;
+                tsCachedAt = DateTimeOffset.UtcNow;
+            }
+
+            return oSnapshot;
         }
     }
 
@@ -112,16 +221,45 @@ public sealed class DiskService
         };
     }
 
-    private DiskSnapshot BuildLinuxSnapshot()
+    private async Task<DiskSnapshot> BuildLinuxSnapshotAsync(CancellationToken oCancellationToken)
     {
         List<MountedVolume> lstVolumes = new();
         List<UnmountedDevice> lstUnmounted = new();
-        string? sNote = null;
+        List<string> lstNotes = new();
 
-        LinuxDiskInfo.LsblkResult oLsblk = LinuxDiskInfo.ReadLsblk(oLogger);
+        Task<LinuxDiskInfo.LsblkResult> oLsblkTask = LinuxDiskInfo.ReadLsblkAsync(oLogger, oCancellationToken);
+        Task<LinuxDiskInfo.UsageResult> oUsageTask = LinuxDiskInfo.ReadUsageAsync(oLogger, oCancellationToken);
+
+        LinuxDiskInfo.LsblkResult oLsblk;
+        LinuxDiskInfo.UsageResult oUsage;
+        try
+        {
+            oLsblk = await oLsblkTask.ConfigureAwait(false);
+        }
+        catch (Exception oException)
+        {
+            oLogger.Warn($"lsblk 采集失败：{oException.Message}");
+            oLsblk = new LinuxDiskInfo.LsblkResult();
+        }
+
+        try
+        {
+            oUsage = await oUsageTask.ConfigureAwait(false);
+        }
+        catch (Exception oException)
+        {
+            oLogger.Warn($"文件系统容量采集失败：{oException.Message}");
+            oUsage = new LinuxDiskInfo.UsageResult();
+        }
+
         if (!oLsblk.Success)
         {
-            sNote = "未获取到 lsblk 输出（请确认已安装 util-linux）；磁盘型号与未挂载设备列表可能不完整。";
+            lstNotes.Add("未获取到 lsblk 输出（请确认已安装 util-linux，或磁盘枚举超时）；磁盘型号与未挂载设备列表可能不完整。");
+        }
+
+        if (!oUsage.Success)
+        {
+            lstNotes.Add("文件系统容量读取超时或不可用，容量可能显示为 0。");
         }
 
         Dictionary<string, LinuxDiskInfo.LsblkNode> dictMountSourceNodes = new(StringComparer.OrdinalIgnoreCase);
@@ -163,18 +301,10 @@ public sealed class DiskService
 
                 ulong uTotal = 0;
                 ulong uFree = 0;
-                try
+                if (oUsage.Usage.TryGetValue(oMount.Target, out LinuxDiskInfo.UsageInfo? oUsageInfo))
                 {
-                    DriveInfo oDrive = new(oMount.Target);
-                    if (oDrive.IsReady)
-                    {
-                        uTotal = (ulong)Math.Max(0, oDrive.TotalSize);
-                        uFree = (ulong)Math.Max(0, oDrive.TotalFreeSpace);
-                    }
-                }
-                catch
-                {
-                    // 某些特殊挂载点不支持 statvfs。
+                    uTotal = oUsageInfo.TotalBytes;
+                    uFree = oUsageInfo.FreeBytes;
                 }
 
                 ulong uUsed = uTotal >= uFree ? uTotal - uFree : 0;
@@ -244,7 +374,7 @@ public sealed class DiskService
             IsLinux = true,
             IsElevated = PrivilegeCheck.IsElevated(),
             IsSupported = true,
-            Note = sNote,
+            Note = lstNotes.Count == 0 ? null : string.Join(" ", lstNotes),
             Volumes = lstVolumes,
             UnmountedDevices = lstUnmounted
         };
@@ -323,9 +453,24 @@ internal static class LinuxDiskInfo
         public List<LsblkNode> AllNodes { get; } = new();
     }
 
-    internal static LsblkResult ReadLsblk(AppLogger oLogger)
+    internal sealed class UsageInfo
+    {
+        public ulong TotalBytes { get; set; }
+        public ulong FreeBytes { get; set; }
+    }
+
+    internal sealed class UsageResult
+    {
+        public bool Success { get; set; }
+        public Dictionary<string, UsageInfo> Usage { get; } = new(StringComparer.Ordinal);
+    }
+
+    internal static async Task<LsblkResult> ReadLsblkAsync(AppLogger oLogger, CancellationToken oOuterToken)
     {
         LsblkResult oResult = new();
+        using CancellationTokenSource oCts = CancellationTokenSource.CreateLinkedTokenSource(oOuterToken);
+        oCts.CancelAfter(TimeSpan.FromSeconds(3));
+
         try
         {
             ProcessStartInfo oStartInfo = new()
@@ -345,9 +490,14 @@ internal static class LinuxDiskInfo
             }
 
             using Process oProcess = Process.Start(oStartInfo) ?? throw new InvalidOperationException("无法启动 lsblk");
-            Task<string> oOutputTask = oProcess.StandardOutput.ReadToEndAsync();
-            Task<string> oErrorTask = oProcess.StandardError.ReadToEndAsync();
-            if (!oProcess.WaitForExit(5000))
+            Task<string> oOutputTask = oProcess.StandardOutput.ReadToEndAsync(oCts.Token);
+            Task<string> oErrorTask = oProcess.StandardError.ReadToEndAsync(oCts.Token);
+
+            try
+            {
+                await oProcess.WaitForExitAsync(oCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
             {
                 try
                 {
@@ -358,12 +508,12 @@ internal static class LinuxDiskInfo
                     // ignored
                 }
 
-                oLogger.Warn("执行 lsblk 超时");
+                oLogger.Warn("执行 lsblk 超时（3 秒），已终止进程");
                 return oResult;
             }
 
-            string sJson = oOutputTask.GetAwaiter().GetResult();
-            _ = oErrorTask.GetAwaiter().GetResult();
+            string sJson = await oOutputTask.ConfigureAwait(false);
+            _ = await oErrorTask.ConfigureAwait(false);
             if (oProcess.ExitCode != 0 || string.IsNullOrWhiteSpace(sJson))
             {
                 oLogger.Warn("lsblk 返回非零退出码或空输出");
@@ -387,6 +537,120 @@ internal static class LinuxDiskInfo
         catch (Exception oException)
         {
             oLogger.Warn($"解析 lsblk 输出失败：{oException.Message}");
+        }
+
+        return oResult;
+    }
+
+    internal static async Task<UsageResult> ReadUsageAsync(AppLogger oLogger, CancellationToken oOuterToken)
+    {
+        UsageResult oResult = new();
+        using CancellationTokenSource oCts = CancellationTokenSource.CreateLinkedTokenSource(oOuterToken);
+        oCts.CancelAfter(TimeSpan.FromSeconds(2));
+
+        string sDfExecutable = File.Exists("/bin/df")
+            ? "/bin/df"
+            : File.Exists("/usr/bin/df")
+                ? "/usr/bin/df"
+                : "df";
+
+        try
+        {
+            ProcessStartInfo oStartInfo = new()
+            {
+                FileName = sDfExecutable,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
+            };
+
+            foreach (string sArgument in new[] { "-P", "-k", "-T", "-l" })
+            {
+                oStartInfo.ArgumentList.Add(sArgument);
+            }
+
+            using Process oProcess = Process.Start(oStartInfo) ?? throw new InvalidOperationException("无法启动 df");
+            Task<string> oOutputTask = oProcess.StandardOutput.ReadToEndAsync(oCts.Token);
+            Task<string> oErrorTask = oProcess.StandardError.ReadToEndAsync(oCts.Token);
+
+            try
+            {
+                await oProcess.WaitForExitAsync(oCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                try
+                {
+                    oProcess.Kill(entireProcessTree: true);
+                }
+                catch
+                {
+                    // ignored
+                }
+
+                oLogger.Warn("执行 df 超时（2 秒），已终止进程；容量数据将暂时缺失");
+                return oResult;
+            }
+
+            string sOutput = await oOutputTask.ConfigureAwait(false);
+            _ = await oErrorTask.ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(sOutput))
+            {
+                oLogger.Warn("df 未返回容量数据");
+                return oResult;
+            }
+
+            bool bFirstLine = true;
+            foreach (string sLine in sOutput.Split('\n'))
+            {
+                if (bFirstLine)
+                {
+                    bFirstLine = false;
+                    continue;
+                }
+
+                string sTrimmed = sLine.Trim();
+                if (sTrimmed.Length == 0)
+                {
+                    continue;
+                }
+
+                string[] arrFields = sTrimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (arrFields.Length < 7 ||
+                    !ulong.TryParse(arrFields[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong uTotalKb) ||
+                    !ulong.TryParse(arrFields[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong uFreeKb))
+                {
+                    continue;
+                }
+
+                string sTarget = UnescapeMountField(string.Join(' ', arrFields.Skip(6)));
+                if (string.IsNullOrWhiteSpace(sTarget))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    oResult.Usage[sTarget] = new UsageInfo
+                    {
+                        TotalBytes = checked(uTotalKb * 1024UL),
+                        FreeBytes = checked(uFreeKb * 1024UL)
+                    };
+                }
+                catch (OverflowException)
+                {
+                    // 忽略异常大的容量值。
+                }
+            }
+
+            oResult.Success = oResult.Usage.Count > 0;
+        }
+        catch (Exception oException)
+        {
+            oLogger.Warn($"读取 df 容量信息失败：{oException.Message}");
         }
 
         return oResult;

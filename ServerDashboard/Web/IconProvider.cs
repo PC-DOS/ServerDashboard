@@ -3,20 +3,24 @@ using System.Reflection;
 namespace ServerDashboard.Web;
 
 /// <summary>
-/// 图标解析：优先读取程序目录 Icons 下的自定义文件，其次读取内嵌图标，最后回退到 settings.png。
-/// 只允许访问 Icons 子目录，防止通过图标接口读取任意文件。
+/// 图标解析：优先读取程序目录 Icons/FavIcons 下的自定义文件，其次读取内嵌图标，最后回退到 settings.png。
+/// 只允许访问 Icons 与 FavIcons 两个子目录，防止通过图标接口读取任意文件。
 /// </summary>
 public sealed class IconProvider
 {
-    private const string ResourcePrefix = "ServerDashboard.Assets.Icons.";
+    private const string IconResourcePrefix = "ServerDashboard.Assets.Icons.";
+    private const string FavIconResourcePrefix = "ServerDashboard.Assets.FavIcons.";
     private const string FallbackFileName = "settings.png";
 
     private readonly string sIconsDirectory;
+    private readonly string sFavIconsDirectory;
     private readonly Dictionary<string, byte[]> dictEmbeddedIcons = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, byte[]> dictEmbeddedFavIcons = new(StringComparer.OrdinalIgnoreCase);
 
-    public IconProvider(string sIconsDirectory)
+    public IconProvider(string sIconsDirectory, string sFavIconsDirectory)
     {
         this.sIconsDirectory = sIconsDirectory;
+        this.sFavIconsDirectory = sFavIconsDirectory;
         LoadEmbeddedIcons();
     }
 
@@ -25,12 +29,25 @@ public sealed class IconProvider
         Assembly oAssembly = typeof(IconProvider).Assembly;
         foreach (string sResourceName in oAssembly.GetManifestResourceNames())
         {
-            if (!sResourceName.StartsWith(ResourcePrefix, StringComparison.Ordinal))
+            Dictionary<string, byte[]>? dictTarget = null;
+            string sPrefix = string.Empty;
+            if (sResourceName.StartsWith(IconResourcePrefix, StringComparison.Ordinal))
+            {
+                dictTarget = dictEmbeddedIcons;
+                sPrefix = IconResourcePrefix;
+            }
+            else if (sResourceName.StartsWith(FavIconResourcePrefix, StringComparison.Ordinal))
+            {
+                dictTarget = dictEmbeddedFavIcons;
+                sPrefix = FavIconResourcePrefix;
+            }
+
+            if (dictTarget == null)
             {
                 continue;
             }
 
-            string sFileName = sResourceName[ResourcePrefix.Length..];
+            string sFileName = sResourceName[sPrefix.Length..];
             if (!IsAllowedExtension(Path.GetExtension(sFileName)))
             {
                 continue;
@@ -46,7 +63,7 @@ public sealed class IconProvider
 
                 using MemoryStream oMemory = new();
                 oStream.CopyTo(oMemory);
-                dictEmbeddedIcons[sFileName] = oMemory.ToArray();
+                dictTarget[sFileName] = oMemory.ToArray();
             }
             catch
             {
@@ -72,14 +89,21 @@ public sealed class IconProvider
             return true;
         }
 
-        string sFileName = Path.GetFileName((sConfigPath ?? string.Empty).Replace('\\', '/'));
-        if (!string.IsNullOrWhiteSpace(sFileName) &&
-            dictEmbeddedIcons.TryGetValue(sFileName, out byte[]? arrEmbedded))
+        string sNormalizedPath = (sConfigPath ?? string.Empty).Replace('\\', '/').TrimStart('/');
+        string sFileName = Path.GetFileName(sNormalizedPath);
+        if (!string.IsNullOrWhiteSpace(sFileName))
         {
-            arrBytes = arrEmbedded;
-            sContentType = GetContentType(sFileName);
-            sResolvedName = sFileName;
-            return true;
+            Dictionary<string, byte[]> dictEmbedded = sNormalizedPath.StartsWith("FavIcons/", StringComparison.OrdinalIgnoreCase)
+                ? dictEmbeddedFavIcons
+                : dictEmbeddedIcons;
+
+            if (dictEmbedded.TryGetValue(sFileName, out byte[]? arrEmbedded))
+            {
+                arrBytes = arrEmbedded;
+                sContentType = GetContentType(sFileName);
+                sResolvedName = sFileName;
+                return true;
+            }
         }
 
         if (dictEmbeddedIcons.TryGetValue(FallbackFileName, out byte[]? arrFallback))
@@ -99,7 +123,7 @@ public sealed class IconProvider
         sContentType = "image/png";
         sResolvedName = string.Empty;
 
-        if (string.IsNullOrWhiteSpace(sConfigPath) || !Directory.Exists(sIconsDirectory))
+        if (string.IsNullOrWhiteSpace(sConfigPath))
         {
             return false;
         }
@@ -110,12 +134,31 @@ public sealed class IconProvider
             return false;
         }
 
-        if (!sRelative.StartsWith("Icons/", StringComparison.OrdinalIgnoreCase))
+        string sRoot;
+        string sSubPath;
+        if (sRelative.StartsWith("FavIcons/", StringComparison.OrdinalIgnoreCase))
         {
-            sRelative = "Icons/" + sRelative;
+            sRoot = sFavIconsDirectory;
+            sSubPath = sRelative["FavIcons/".Length..];
+        }
+        else if (sRelative.StartsWith("Icons/", StringComparison.OrdinalIgnoreCase))
+        {
+            sRoot = sIconsDirectory;
+            sSubPath = sRelative["Icons/".Length..];
+        }
+        else
+        {
+            sRoot = sIconsDirectory;
+            sSubPath = sRelative;
         }
 
-        string sFileName = Path.GetFileName(sRelative);
+        sSubPath = sSubPath.TrimStart('/');
+        if (string.IsNullOrWhiteSpace(sSubPath) || !Directory.Exists(sRoot))
+        {
+            return false;
+        }
+
+        string sFileName = Path.GetFileName(sSubPath);
         if (string.IsNullOrWhiteSpace(sFileName) || !IsAllowedExtension(Path.GetExtension(sFileName)))
         {
             return false;
@@ -123,10 +166,10 @@ public sealed class IconProvider
 
         try
         {
-            string sCombined = Path.Combine(AppPaths.BaseDirectory, sRelative.Replace('/', Path.DirectorySeparatorChar));
+            string sCombined = Path.Combine(sRoot, sSubPath.Replace('/', Path.DirectorySeparatorChar));
             string sFullPath = Path.GetFullPath(sCombined);
-            string sIconRoot = Path.GetFullPath(sIconsDirectory).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            if (!sFullPath.StartsWith(sIconRoot, StringComparison.OrdinalIgnoreCase) || !File.Exists(sFullPath))
+            string sRootFull = Path.GetFullPath(sRoot).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (!sFullPath.StartsWith(sRootFull, StringComparison.OrdinalIgnoreCase) || !File.Exists(sFullPath))
             {
                 return false;
             }

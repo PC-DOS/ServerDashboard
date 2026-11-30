@@ -94,7 +94,7 @@ oBuilder.Services.AddSingleton<RateLimiter>();
 oBuilder.Services.AddSingleton<DiskService>();
 oBuilder.Services.AddSingleton<MountService>();
 oBuilder.Services.AddSingleton<DiskDetailService>();
-oBuilder.Services.AddSingleton<IconProvider>(_ => new IconProvider(AppPaths.IconsDirectory));
+oBuilder.Services.AddSingleton<IconProvider>(_ => new IconProvider(AppPaths.IconsDirectory, AppPaths.FavIconsDirectory));
 oBuilder.Services.AddSingleton<WebAssets>();
 oBuilder.Services.AddSingleton<MetricsSampler>();
 oBuilder.Services.AddHostedService(oProvider => oProvider.GetRequiredService<MetricsSampler>());

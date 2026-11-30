@@ -42,7 +42,7 @@ public static class ApiEndpoints
 
         oApp.MapGet("/favicon.ico", async oContext =>
         {
-            if (!oIcons.TryGetIcon(oConfigService.Current.Config.Icon, out byte[] arrBytes, out string sContentType, out _))
+            if (!oIcons.TryGetIcon(oConfigService.Current.Config.FavIcon, out byte[] arrBytes, out string sContentType, out _))
             {
                 oContext.Response.StatusCode = StatusCodes.Status404NotFound;
                 return;
@@ -423,7 +423,12 @@ public static class ApiEndpoints
         {
             try
             {
-                DiskSnapshot oSnapshot = oDiskService.GetSnapshot();
+                bool bForceRefresh = string.Equals(
+                    oContext.Request.Query["refresh"].ToString(),
+                    "1",
+                    StringComparison.Ordinal);
+
+                DiskSnapshot oSnapshot = await oDiskService.GetSnapshotAsync(bForceRefresh);
                 await WriteJsonAsync(oContext, oSnapshot, DashboardJsonContext.Default.DiskSnapshot);
             }
             catch (Exception oException)

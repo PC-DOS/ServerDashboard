@@ -30,6 +30,7 @@ public static class DtoFactory
             {
                 Title = oConfigSnapshot.Config.Title,
                 IconUrl = oIcons.GetIconUrl(oConfigSnapshot.Config.Icon),
+                FavIconUrl = oIcons.GetIconUrl(oConfigSnapshot.Config.FavIcon),
                 Notification = oConfigSnapshot.Config.Notification,
                 TrafficControl = oConfigSnapshot.Config.TrafficControl,
                 Port = iPort,

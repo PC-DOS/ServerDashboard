@@ -193,6 +193,12 @@ public sealed class ConfigService : IDisposable
             oConfig.Icon = "Icons/settings.png";
         }
 
+        oConfig.FavIcon = string.IsNullOrWhiteSpace(oConfig.FavIcon) ? oConfig.Icon : oConfig.FavIcon.Trim();
+        if (oConfig.FavIcon.Length > 512)
+        {
+            oConfig.FavIcon = oConfig.Icon;
+        }
+
         oConfig.Notification = string.IsNullOrWhiteSpace(oConfig.Notification) ? null : oConfig.Notification.Trim();
         if (oConfig.Notification is { Length: > 4000 })
         {

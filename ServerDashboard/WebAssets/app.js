@@ -659,8 +659,12 @@
         setText('brandTitle', config.Title || '运维看板');
         setText('sidePort', config.Port);
         const favicon = $('favicon');
-        if (favicon && config.IconUrl && favicon.getAttribute('href') !== config.IconUrl) {
-            favicon.href = config.IconUrl;
+        const sFaviconUrl = config.FavIconUrl || config.IconUrl;
+        if (favicon && sFaviconUrl) {
+            const sVersionedFaviconUrl = `${sFaviconUrl}${sFaviconUrl.includes('?') ? '&' : '?'}v=${encodeURIComponent(config.Version ?? 0)}`;
+            if (favicon.getAttribute('href') !== sVersionedFaviconUrl) {
+                favicon.href = sVersionedFaviconUrl;
+            }
         }
 
         if (config.Notification) {
@@ -1327,7 +1331,7 @@
         }
 
         try {
-            const data = await requestJson('/api/disks');
+            const data = await requestJson(force ? '/api/disks?refresh=1' : '/api/disks');
             state.disks = data;
             renderDisks(data);
         } catch (error) {

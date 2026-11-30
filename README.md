@@ -18,6 +18,7 @@
   - 列出 Windows 驱动器或 Linux 挂载点，展示卷标、文件系统、型号、设备名、容量与使用率。
   - 点击任一已挂载卷，弹出详情窗口：挂载点/盘符、设备节点、物理设备、型号、文件系统、容量、序列号、固件、健康状态、温度、通电时长、磨损度，以及可用的 SMART 属性表。
   - Linux 下额外列出已连接但未挂载的块设备，支持“挂载”到 `/mnt/{设备节点}`，以及“高级”自定义 `/mnt/` 下的挂载点；管理员模式下“高级”可直接输入任意绝对路径，目录不存在时自动创建。
+  - Linux 磁盘枚举异步执行：`lsblk` 最长等待 3 秒、`df` 最长等待 2 秒；快照缓存 10 秒，轮询优先返回旧快照并由后台刷新，手动“刷新”会强制重扫。
   - 管理员模式下，Linux 已挂载卷可执行 `umount`（`/`、`/boot` 等关键挂载点会被拒绝）。
 - **管理员模式**
   - 左下角输入管理员密码进入；会话保存在 HttpOnly Cookie 中，默认 8 小时有效。
@@ -179,6 +180,7 @@ sudo ./uninstall-service.sh
     "Port": 5245,
     "Title": "运维看板",
     "Icon": "Icons/settings.png",
+    "FavIcon": "FavIcons/FavIcon.png",
     "Notification": "",
     "TrafficControl": 2,
     "MaintenanceTools": [
@@ -205,7 +207,8 @@ sudo ./uninstall-service.sh
 | --- | --- | --- |
 | `Port` | int | 监听端口，1–65535。仅在启动时生效；运行中修改并重载会被忽略，需重启。 |
 | `Title` | string | 网页顶部与浏览器标题栏标题。为空时回退为“运维看板”。 |
-| `Icon` | string | 浏览器图标路径，例如 `Icons/settings.png`。为空、非法或文件不存在时使用内置 `settings.png`。 |
+| `Icon` | string | 页面品牌图标路径，例如 `Icons/settings.png`。为空、非法或文件不存在时使用内置 `settings.png`。 |
+| `FavIcon` | string | 浏览器标题栏/选项卡 FavIcon 路径，例如 `FavIcons/FavIcon.png`；该默认文件已内嵌。为空时回退到 `Icon`。 |
 | `Notification` | string | 主页顶部运维通知。为空或未定义时不显示。 |
 | `TrafficControl` | int | 单个 IP 每秒最多可提交的命令数量；`<= 0` 表示不限制。 |
 | `MaintenanceTools` | array | 运维工具数组，见下。 |
@@ -254,10 +257,12 @@ fail2ban-client unban 1.2.3.4
 
 ### 5.3 自定义图标
 
-- 默认配置引用 `Icons/lock.png`、`Icons/settings.png` 等参考图标；这些图标已内嵌在可执行文件中，因此单文件发布也能正常显示。
-- 若希望使用自己的图标，在可执行文件同目录创建 `Icons` 文件夹，放入 PNG/JPG/GIF/WebP/ICO 文件，并在 `Config.cfg` 的 `Icon` 字段填写相对路径（例如 `Icons/MyIcon.png`）。
-- 磁盘上的同名文件优先于内嵌图标；文件不存在或路径非法时自动回退到 `settings.png`。
-- 图标接口只允许访问 `Icons` 目录，禁止 `..` 路径穿越和符号链接。
+- 默认配置引用 `Icons/lock.png`、`Icons/settings.png` 等参考图标；这些图标及默认 `FavIcons/FavIcon.png` 都已内嵌在可执行文件中，因此单文件发布、没有 `FavIcons` 目录时也能正常显示。
+- `Icon` 用于页面品牌图标；`FavIcon` 专用于浏览器标题栏/选项卡。二者相互独立，`FavIcon` 为空时才回退到 `Icon`。
+- 若希望使用自己的图标，在可执行文件同目录创建 `Icons` 或 `FavIcons` 文件夹，放入 PNG/JPG/GIF/WebP/ICO 文件，并在 `Config.cfg` 中填写相对路径（例如 `Icons/MyIcon.png`、`FavIcons/MyFavIcon.png`）。
+- 发布包**不会**自动附带 `FavIcons` 目录；默认 FavIcon 已内嵌，自定义时再手动创建该目录即可。
+- 磁盘上的同名文件优先于内嵌图标；文件不存在或路径非法时自动回退到内嵌 `settings.png`。
+- 图标接口只允许访问 `Icons` 与 `FavIcons` 目录，禁止 `..` 路径穿越和符号链接。
 
 ### 5.4 重载行为
 
@@ -314,7 +319,7 @@ fail2ban-client unban 1.2.3.4
    - 运维工具可以执行配置文件中的任意命令；请严格控制 `Config.cfg` 的写权限。
 
 5. **其他**
-   - 图标接口只能读取程序目录 `Icons` 下的图片文件，禁止路径穿越与符号链接。
+   - 图标接口只能读取程序目录 `Icons` 与 `FavIcons` 下的图片文件，禁止路径穿越与符号链接。
    - 请求体限制 32–64 KB；命令输出截断、命令超时（单条 60 秒、总计 3 分钟）。
    - 页面启用 CSP、`X-Frame-Options: DENY`、`nosniff` 等响应头。
    - 服务以 root / LocalSystem 运行，这是挂载与系统命令执行所需；请相应收紧服务器访问。
@@ -416,6 +421,7 @@ ServerDashboard/                    # 代码仓库根目录
     Web/                            # API、DTO、图标、内嵌 Web 资源
     WebAssets/                      # index.html / app.css / app.js
     Assets/Icons/                   # 内嵌参考图标
+    Assets/FavIcons/                # 内嵌默认 FavIcon
     Resources/DefaultCfg.json       # 内置默认配置
   Deploy/
     Windows/                        # 启动、服务安装/卸载脚本
@@ -437,11 +443,11 @@ Release/                            # 构建产物
 | GET | `/api/history?range=10m\|1h\|1d\|3d\|1w` | 指定范围的历史曲线（含 CPU/GPU 温度） |
 | GET | `/api/tools` | 运维工具列表（非管理员自动隐藏 `IsAdminOnly` 工具） |
 | POST | `/api/tools/{index}/execute` | 执行指定工具，Body：`{"Variables":{"var":"value"}}` |
-| GET | `/api/disks` | 已挂载卷与（Linux）未挂载设备 |
+| GET | `/api/disks` | 已挂载卷与（Linux）未挂载设备；`?refresh=1` 强制重扫，否则优先使用缓存 |
 | POST | `/api/disks/mount` | Linux 挂载，Body：`{"Device":"/dev/sda1","MountName":"data1"}`；管理员可将 `MountName` 设为任意绝对路径 |
 | POST | `/api/disks/unmount` | Linux 卸载（要求管理员会话），Body：`{"Device":"/dev/sda1","MountPoint":"/mnt/data1"}` |
 | POST | `/api/disks/detail` | 磁盘详情与 SMART，Body：`{"Device":"C:","MountPoint":"C:\\"}` |
-| GET | `/api/icon?path=Icons/lock.png` | 图标（限制在 Icons 目录或内嵌图标） |
+| GET | `/api/icon?path=Icons/lock.png` | 图标（限制在 Icons / FavIcons 目录或内嵌图标） |
 | GET | `/api/health` | 健康检查 |
 
 所有接口与页面同源，无跨域配置。工具执行接口会应用 `TrafficControl` 或工具的 `TrafficControlOverride` 限流；管理员接口使用独立 Cookie 会话。

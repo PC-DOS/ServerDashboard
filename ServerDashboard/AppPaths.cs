@@ -11,6 +11,7 @@ public static class AppPaths
     public static string BaseDirectory { get; private set; } = AppContext.BaseDirectory;
     public static string ConfigPath { get; private set; } = Path.Combine(AppContext.BaseDirectory, "Config.cfg");
     public static string IconsDirectory { get; private set; } = Path.Combine(AppContext.BaseDirectory, "Icons");
+    public static string FavIconsDirectory { get; private set; } = Path.Combine(AppContext.BaseDirectory, "FavIcons");
     public static string DataDirectory { get; private set; } = Path.Combine(AppContext.BaseDirectory, "Data");
     public static string HistoryDirectory { get; private set; } = Path.Combine(AppContext.BaseDirectory, "Data", "History");
     public static string LogsDirectory { get; private set; } = Path.Combine(AppContext.BaseDirectory, "Data", "Logs");
@@ -21,6 +22,7 @@ public static class AppPaths
         BaseDirectory = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         ConfigPath = Path.Combine(BaseDirectory, "Config.cfg");
         IconsDirectory = Path.Combine(BaseDirectory, "Icons");
+        FavIconsDirectory = Path.Combine(BaseDirectory, "FavIcons");
 
         string sPreferredData = Path.Combine(BaseDirectory, "Data");
         string sFallbackData = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)

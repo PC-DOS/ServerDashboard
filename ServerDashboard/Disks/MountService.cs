@@ -55,7 +55,7 @@ public sealed class MountService
             return Error("设备路径不合法。");
         }
 
-        DiskSnapshot oSnapshot = oDiskService.GetSnapshot(bForceRefresh: true);
+        DiskSnapshot oSnapshot = await oDiskService.GetSnapshotAsync(bForceRefresh: true, oCancellationToken).ConfigureAwait(false);
         UnmountedDevice? oDevice = oSnapshot.UnmountedDevices
             .FirstOrDefault(o => string.Equals(o.Device, sNormalizedDevice, StringComparison.Ordinal));
         if (oDevice == null)
@@ -216,7 +216,7 @@ public sealed class MountService
             return Error($"挂载点 {sTarget} 是关键系统挂载点，禁止通过面板卸载。");
         }
 
-        DiskSnapshot oSnapshot = oDiskService.GetSnapshot(bForceRefresh: true);
+        DiskSnapshot oSnapshot = await oDiskService.GetSnapshotAsync(bForceRefresh: true, oCancellationToken).ConfigureAwait(false);
         MountedVolume? oVolume = oSnapshot.Volumes.FirstOrDefault(o =>
             string.Equals(o.MountPoint, sTarget, StringComparison.Ordinal));
         if (oVolume == null)

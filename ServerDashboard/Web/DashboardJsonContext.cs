@@ -106,6 +106,7 @@ public sealed class ConfigSummaryDto
 {
     public string Title { get; set; } = string.Empty;
     public string IconUrl { get; set; } = string.Empty;
+    public string FavIconUrl { get; set; } = string.Empty;
     public string? Notification { get; set; }
     public int TrafficControl { get; set; }
     public int Port { get; set; }

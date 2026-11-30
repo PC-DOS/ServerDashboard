@@ -25,7 +25,7 @@ public sealed class DiskDetailService
 
     public async Task<DiskDetailSnapshot> GetDetailAsync(DiskDetailRequest oRequest, CancellationToken oCancellationToken = default)
     {
-        DiskSnapshot oSnapshot = oDiskService.GetSnapshot(bForceRefresh: true);
+        DiskSnapshot oSnapshot = await oDiskService.GetSnapshotAsync(bForceRefresh: true, oCancellationToken).ConfigureAwait(false);
         MountedVolume? oVolume = oSnapshot.Volumes.FirstOrDefault(o =>
             (!string.IsNullOrWhiteSpace(oRequest.Device) && string.Equals(o.Device, oRequest.Device, StringComparison.Ordinal)) ||
             (!string.IsNullOrWhiteSpace(oRequest.MountPoint) && string.Equals(o.MountPoint, oRequest.MountPoint, StringComparison.Ordinal)));

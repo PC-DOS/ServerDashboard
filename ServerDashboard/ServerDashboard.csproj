@@ -40,6 +40,7 @@
     <EmbeddedResource Include="Resources\DefaultCfg.json" LogicalName="ServerDashboard.Resources.DefaultCfg.json" />
     <EmbeddedResource Include="WebAssets\**\*" />
     <EmbeddedResource Include="Assets\Icons\*.png" LogicalName="ServerDashboard.Assets.Icons.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Assets\FavIcons\*" LogicalName="ServerDashboard.Assets.FavIcons.%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>
