@@ -20,6 +20,8 @@ public sealed class DiskService
     private Task<DiskSnapshot>? oRefreshTask;
     private int iCacheGeneration;
 
+    private readonly Dictionary<string, CachedUsage> dictUsageCache = new(StringComparer.OrdinalIgnoreCase);
+
     public DiskService(AppLogger oLogger)
     {
         this.oLogger = oLogger;
@@ -91,6 +93,9 @@ public sealed class DiskService
                 oLogger.Warn($"磁盘枚举耗时 {oStopwatch.ElapsedMilliseconds} ms");
             }
 
+            ApplyPreviousVolumesIfEmpty(oSnapshot);
+            ApplyCachedUsage(oSnapshot);
+
             lock (oStateLock)
             {
                 if (iGeneration == iCacheGeneration)
@@ -123,6 +128,93 @@ public sealed class DiskService
             }
         }
     }
+
+    private void ApplyPreviousVolumesIfEmpty(DiskSnapshot oSnapshot)
+    {
+        bool bReused = false;
+        lock (oStateLock)
+        {
+            if (oSnapshot.Volumes.Count == 0 &&
+                oCachedSnapshot != null &&
+                oCachedSnapshot.Volumes.Count > 0)
+            {
+                oSnapshot.Volumes = oCachedSnapshot.Volumes.Select(CloneVolume).ToList();
+                bReused = true;
+            }
+        }
+
+        if (bReused)
+        {
+            oSnapshot.Note = string.IsNullOrWhiteSpace(oSnapshot.Note)
+                ? "本次枚举未返回卷列表，显示上一次成功结果。"
+                : oSnapshot.Note + " 本次枚举未返回卷列表，显示上一次成功结果。";
+        }
+    }
+
+    private static MountedVolume CloneVolume(MountedVolume oVolume)
+    {
+        return new MountedVolume
+        {
+            Name = oVolume.Name,
+            MountPoint = oVolume.MountPoint,
+            Device = oVolume.Device,
+            Model = oVolume.Model,
+            Label = oVolume.Label,
+            FsType = oVolume.FsType,
+            DriveType = oVolume.DriveType,
+            TotalBytes = oVolume.TotalBytes,
+            FreeBytes = oVolume.FreeBytes,
+            UsedBytes = oVolume.UsedBytes,
+            UsagePercent = oVolume.UsagePercent,
+            IsRemovable = oVolume.IsRemovable
+        };
+    }
+
+    private void ApplyCachedUsage(DiskSnapshot oSnapshot)
+    {
+        bool bMerged = false;
+        lock (oStateLock)
+        {
+            foreach (MountedVolume oVolume in oSnapshot.Volumes)
+            {
+                string sKey = string.IsNullOrWhiteSpace(oVolume.MountPoint) ? oVolume.Device : oVolume.MountPoint;
+                if (string.IsNullOrWhiteSpace(sKey))
+                {
+                    continue;
+                }
+
+                if (oVolume.TotalBytes == 0 && dictUsageCache.TryGetValue(sKey, out CachedUsage? oCached))
+                {
+                    oVolume.TotalBytes = oCached.TotalBytes;
+                    oVolume.FreeBytes = oCached.FreeBytes;
+                    oVolume.UsedBytes = oCached.UsedBytes;
+                    oVolume.UsagePercent = oCached.UsagePercent;
+                    bMerged = true;
+                }
+                else if (oVolume.TotalBytes > 0)
+                {
+                    dictUsageCache[sKey] = new CachedUsage(
+                        oVolume.TotalBytes,
+                        oVolume.FreeBytes,
+                        oVolume.UsedBytes,
+                        oVolume.UsagePercent);
+                }
+            }
+        }
+
+        if (bMerged)
+        {
+            oSnapshot.Note = string.IsNullOrWhiteSpace(oSnapshot.Note)
+                ? "部分卷的容量沿用上一次成功枚举结果。"
+                : oSnapshot.Note + " 部分卷的容量沿用上一次成功枚举结果。";
+        }
+    }
+
+    private sealed record CachedUsage(
+        ulong TotalBytes,
+        ulong FreeBytes,
+        ulong UsedBytes,
+        double UsagePercent);
 
     private DiskSnapshot GetFallbackSnapshot(int iGeneration, string sNote)
     {
