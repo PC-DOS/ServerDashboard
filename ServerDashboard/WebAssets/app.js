@@ -7,6 +7,10 @@
     const PAGE_META = {
         home: { title: '主页', label: '主页' },
         disks: { title: '磁盘管理', label: '磁盘管理' },
+        processes: { title: '进程管理', label: '进程管理', admin: true },
+        network: { title: '网络连接', label: '网络连接', admin: true },
+        files: { title: '文件监控', label: '文件监控' },
+        devices: { title: '设备管理', label: '设备管理' },
         tools: { title: '运维工具', label: '运维工具' }
     };
 
@@ -41,6 +45,27 @@
         tools: [],
         toolsRequestSeq: 0,
         disks: null,
+        processes: null,
+        processSelected: new Set(),
+        processMode: 'list',
+        processFilter: '',
+        processInterval: 25,
+        processTimer: null,
+        processInFlight: false,
+        network: null,
+        networkFilter: '',
+        networkInterval: 25,
+        networkTimer: null,
+        networkInFlight: false,
+        fileMonitors: null,
+        fileInFlight: false,
+        devices: null,
+        deviceInFlight: false,
+        usagePath: '',
+        usageRoot: '',
+        usageTimer: null,
+        usageInFlight: false,
+        fileDetailId: '',
         configVersion: -1,
         toolsVersion: -1,
         activeTool: null,
@@ -604,8 +629,19 @@
     }
 
     function switchPage(page, updateHash = true) {
-        const target = Object.prototype.hasOwnProperty.call(PAGE_META, page) ? page : 'home';
+        let target = Object.prototype.hasOwnProperty.call(PAGE_META, page) ? page : 'home';
+        if (PAGE_META[target].admin && !state.adminMode) {
+            target = 'home';
+        }
+
         state.page = target;
+
+        if (target !== 'processes') {
+            stopProcessRefresh();
+        }
+        if (target !== 'network') {
+            stopNetworkRefresh();
+        }
 
         $$('.page').forEach((section) => {
             section.hidden = section.id !== `page-${target}`;
@@ -623,6 +659,23 @@
 
         if (target === 'disks') {
             fetchDisks();
+        } else if (target === 'processes') {
+            fetchProcesses();
+            scheduleProcessRefresh();
+            window.setTimeout(() => {
+                if (state.page === 'processes' &&
+                    state.processes &&
+                    (state.processes.Processes || []).every((process) => !process.CpuPercent)) {
+                    fetchProcesses(true);
+                }
+            }, 3000);
+        } else if (target === 'network') {
+            fetchNetwork();
+            scheduleNetworkRefresh();
+        } else if (target === 'files') {
+            fetchFileMonitors();
+        } else if (target === 'devices') {
+            fetchDevices();
         } else if (target === 'tools') {
             renderTools();
             if (state.tools.length === 0) {
@@ -717,10 +770,30 @@
             activePanel.hidden = !bAdminMode;
         }
 
+        $$('.nav-item[data-admin-only]').forEach((button) => {
+            button.hidden = !bAdminMode;
+        });
+        const fileAdd = $('fileAdd');
+        if (fileAdd) {
+            fileAdd.hidden = !bAdminMode;
+        }
+
+        if (!bAdminMode) {
+            state.processSelected.clear();
+            if (PAGE_META[state.page] && PAGE_META[state.page].admin) {
+                switchPage('home');
+            }
+            if (!$('usageModal').hidden) {
+                closeUsageModal();
+            }
+        }
+
         if (bChanged && bRefresh) {
             fetchTools();
             if (state.page === 'disks') {
                 fetchDisks();
+            } else if (state.page === 'files') {
+                renderFileMonitors();
             }
         }
     }
@@ -1416,6 +1489,7 @@
             <div class="volume-foot">
                 <span>已用 <strong>${formatBytes(volume.UsedBytes)}</strong> / ${formatBytes(volume.TotalBytes)}</span>
                 <span class="volume-foot-actions">
+                    ${state.adminMode ? '<button class="btn-mini volume-usage" type="button">占用</button>' : ''}
                     ${bCanUnmount ? '<button class="btn-mini danger volume-unmount" type="button">卸载</button>' : ''}
                     <span class="volume-detail">详情 ›</span>
                 </span>
@@ -1441,6 +1515,15 @@
                 unmountVolume(volume, unmountButton);
             });
             unmountButton.addEventListener('keydown', (event) => event.stopPropagation());
+        }
+
+        const usageButton = card.querySelector('.volume-usage');
+        if (usageButton) {
+            usageButton.addEventListener('click', (event) => {
+                event.stopPropagation();
+                openUsageModal(volume.MountPoint);
+            });
+            usageButton.addEventListener('keydown', (event) => event.stopPropagation());
         }
 
         return card;
@@ -1755,6 +1838,811 @@
         }
     }
 
+    /* ------------------------------------------------------------ processes */
+
+    function stopProcessRefresh() {
+        if (state.processTimer) {
+            window.clearInterval(state.processTimer);
+            state.processTimer = null;
+        }
+    }
+
+    function scheduleProcessRefresh() {
+        stopProcessRefresh();
+        if (state.processInterval <= 0) {
+            return;
+        }
+
+        state.processTimer = window.setInterval(() => {
+            if (state.page === 'processes') {
+                fetchProcesses();
+            }
+        }, state.processInterval * 1000);
+    }
+
+    async function fetchProcesses(force = false) {
+        if (state.processInFlight) {
+            return;
+        }
+
+        state.processInFlight = true;
+        try {
+            const data = await requestJson(force ? '/api/processes?refresh=1' : '/api/processes');
+            state.processes = data;
+            const setPids = new Set((data.Processes || []).map((process) => process.Pid));
+            state.processSelected.forEach((pid) => {
+                if (!setPids.has(pid)) {
+                    state.processSelected.delete(pid);
+                }
+            });
+            renderProcesses();
+        } catch (error) {
+            if (error.status === 403) {
+                applyAdminMode(false);
+                fetchOverview();
+            } else {
+                toast(error.message || '读取进程列表失败', 'error');
+            }
+        } finally {
+            state.processInFlight = false;
+        }
+    }
+
+    function renderProcesses() {
+        const container = $('procList');
+        if (!container) {
+            return;
+        }
+
+        const data = state.processes;
+        const allProcesses = data && Array.isArray(data.Processes) ? data.Processes : [];
+        const filter = state.processFilter.toLowerCase();
+        const filtered = allProcesses.filter((process) => {
+            if (!filter) {
+                return true;
+            }
+
+            return [process.Pid, process.Name, process.User, process.ExecutablePath, process.CommandLine]
+                .some((value) => String(value ?? '').toLowerCase().includes(filter));
+        });
+
+        container.innerHTML = '';
+        const rows = state.processMode === 'tree'
+            ? buildProcessTreeRows(allProcesses, filtered)
+            : filtered.map((process) => ({ process, depth: 0 }));
+
+        if (rows.length === 0) {
+            const row = document.createElement('tr');
+            const cell = document.createElement('td');
+            cell.colSpan = 8;
+            cell.className = 'align-right';
+            cell.style.textAlign = 'center';
+            cell.style.color = '#7A8DA0';
+            cell.textContent = allProcesses.length === 0 ? '当前没有读取到进程。' : '没有匹配的进程。';
+            row.appendChild(cell);
+            container.appendChild(row);
+        } else {
+            rows.forEach(({ process, depth }) => {
+                const row = document.createElement('tr');
+
+                const checkCell = document.createElement('td');
+                checkCell.className = 'check-cell';
+                const checkbox = document.createElement('input');
+                checkbox.type = 'checkbox';
+                checkbox.checked = state.processSelected.has(process.Pid);
+                checkbox.dataset.pid = String(process.Pid);
+                checkbox.setAttribute('aria-label', `选择 ${process.Name} (${process.Pid})`);
+                checkbox.addEventListener('change', () => {
+                    if (checkbox.checked) {
+                        state.processSelected.add(process.Pid);
+                    } else {
+                        state.processSelected.delete(process.Pid);
+                    }
+                    updateProcessSelection();
+                });
+                checkCell.appendChild(checkbox);
+
+                const pidCell = createCell(String(process.Pid), 'mono');
+                const nameCell = document.createElement('td');
+                if (depth > 0) {
+                    const indent = document.createElement('span');
+                    indent.className = 'process-tree-indent';
+                    indent.textContent = `${'  '.repeat(depth)}└ `;
+                    nameCell.appendChild(indent);
+                }
+                const name = document.createElement('span');
+                name.textContent = process.Name || '—';
+                name.title = process.Name || '';
+                nameCell.appendChild(name);
+
+                const userCell = createCell(process.User || '—');
+                const cpuCell = createCell(formatPercent(process.CpuPercent), 'mono');
+                const memoryCell = createCell(formatBytes(process.MemoryBytes), 'mono');
+                const pathCell = createCell(process.ExecutablePath || '—', 'mono table-path');
+                pathCell.title = process.ExecutablePath || '';
+                const commandCell = createCell(process.CommandLine || '—', 'mono table-command');
+                commandCell.title = process.CommandLine || '';
+
+                row.append(checkCell, pidCell, nameCell, userCell, cpuCell, memoryCell, pathCell, commandCell);
+                container.appendChild(row);
+            });
+        }
+
+        setText('procSummary', '');
+        const summary = $('procSummary');
+        if (summary) {
+            summary.innerHTML = `
+                <div class="summary-card"><span>进程总数</span><strong>${allProcesses.length}</strong><small>当前系统进程</small></div>
+                <div class="summary-card"><span>已选择</span><strong id="procSelectedCount">${state.processSelected.size}</strong><small>批量结束目标</small></div>
+                <div class="summary-card"><span>显示模式</span><strong>${state.processMode === 'tree' ? '进程树' : '列表'}</strong><small>${state.processInterval > 0 ? `${state.processInterval} 秒刷新` : '暂停刷新'}</small></div>
+                <div class="summary-card"><span>最后刷新</span><strong>${data && data.RefreshedAt ? formatTime(data.RefreshedAt) : '—'}</strong><small>${data && data.Note ? escapeHtml(data.Note) : 'CPU 为相邻采样差值'}</small></div>
+            `;
+        }
+
+        setText('procNote', data && data.Note ? data.Note : (data ? `共 ${allProcesses.length} 个进程，CPU 百分比按相邻两次采样计算。` : '尚未读取进程。'));
+        const selectAll = $('procSelectAll');
+        if (selectAll) {
+            const visiblePids = rows.map(({ process }) => process.Pid);
+            selectAll.checked = visiblePids.length > 0 && visiblePids.every((pid) => state.processSelected.has(pid));
+        }
+        updateProcessSelection();
+    }
+
+    function buildProcessTreeRows(allProcesses, filtered) {
+        const map = new Map(allProcesses.map((process) => [process.Pid, process]));
+        const children = new Map();
+        const roots = [];
+        allProcesses.forEach((process) => {
+            const parent = map.get(process.ParentPid);
+            if (parent && parent.Pid !== process.Pid) {
+                if (!children.has(parent.Pid)) {
+                    children.set(parent.Pid, []);
+                }
+                children.get(parent.Pid).push(process);
+            } else {
+                roots.push(process);
+            }
+        });
+
+        const byName = (a, b) => String(a.Name || '').localeCompare(String(b.Name || ''));
+        roots.sort(byName);
+        children.forEach((list) => list.sort(byName));
+
+        const visible = new Set(filtered.map((process) => process.Pid));
+        const includeAncestors = (process) => {
+            let parentPid = process.ParentPid;
+            const guard = new Set();
+            while (parentPid && map.has(parentPid) && !guard.has(parentPid)) {
+                guard.add(parentPid);
+                visible.add(parentPid);
+                parentPid = map.get(parentPid).ParentPid;
+            }
+        };
+        filtered.forEach(includeAncestors);
+
+        const result = [];
+        const visited = new Set();
+        const walk = (process, depth) => {
+            if (visited.has(process.Pid)) {
+                return;
+            }
+            visited.add(process.Pid);
+            if (visible.has(process.Pid)) {
+                result.push({ process, depth });
+            }
+            (children.get(process.Pid) || []).forEach((child) => walk(child, depth + 1));
+        };
+        roots.forEach((root) => walk(root, 0));
+        allProcesses.forEach((process) => {
+            if (!visited.has(process.Pid)) {
+                walk(process, 0);
+            }
+        });
+
+        return result;
+    }
+
+    function updateProcessSelection() {
+        const count = state.processSelected.size;
+        const button = $('procKill');
+        if (button) {
+            button.disabled = count === 0;
+            button.textContent = count > 0 ? `结束进程 (${count})` : '结束进程';
+        }
+        setText('procSelectedCount', count);
+    }
+
+    async function killSelectedProcesses() {
+        const pids = Array.from(state.processSelected);
+        if (pids.length === 0) {
+            return;
+        }
+
+        if (!window.confirm(`确定要结束选中的 ${pids.length} 个进程吗？\n该操作可能造成业务中断。`)) {
+            return;
+        }
+
+        const button = $('procKill');
+        if (button) {
+            button.disabled = true;
+        }
+
+        try {
+            const result = await requestJson('/api/processes/kill', {
+                method: 'POST',
+                body: JSON.stringify({ Pids: pids })
+            });
+            toast(result.Message || '已处理结束请求', result.Success ? 'success' : 'error');
+            state.processSelected.clear();
+            fetchProcesses(true);
+        } catch (error) {
+            toast(error.message || '结束进程失败', 'error');
+            if (error.status === 403) {
+                applyAdminMode(false);
+                fetchOverview();
+            }
+            updateProcessSelection();
+        }
+    }
+
+    /* ------------------------------------------------------------ network */
+
+    function stopNetworkRefresh() {
+        if (state.networkTimer) {
+            window.clearInterval(state.networkTimer);
+            state.networkTimer = null;
+        }
+    }
+
+    function scheduleNetworkRefresh() {
+        stopNetworkRefresh();
+        if (state.networkInterval <= 0) {
+            return;
+        }
+
+        state.networkTimer = window.setInterval(() => {
+            if (state.page === 'network') {
+                fetchNetwork();
+            }
+        }, state.networkInterval * 1000);
+    }
+
+    async function fetchNetwork(force = false) {
+        if (state.networkInFlight) {
+            return;
+        }
+
+        state.networkInFlight = true;
+        try {
+            const data = await requestJson(force ? '/api/network?refresh=1' : '/api/network');
+            state.network = data;
+            renderNetwork();
+        } catch (error) {
+            if (error.status === 403) {
+                applyAdminMode(false);
+                fetchOverview();
+            } else {
+                toast(error.message || '读取网络连接失败', 'error');
+            }
+        } finally {
+            state.networkInFlight = false;
+        }
+    }
+
+    function renderNetwork() {
+        const container = $('netList');
+        if (!container) {
+            return;
+        }
+
+        const data = state.network;
+        const allConnections = data && Array.isArray(data.Connections) ? data.Connections : [];
+        const filter = state.networkFilter.toLowerCase();
+        const connections = allConnections.filter((connection) => {
+            if (!filter) {
+                return true;
+            }
+
+            return [connection.ProcessName, connection.Pid, connection.Protocol, connection.Direction,
+                connection.LocalAddress, connection.LocalPort, connection.RemoteAddress, connection.RemotePort, connection.State]
+                .some((value) => String(value ?? '').toLowerCase().includes(filter));
+        });
+
+        container.innerHTML = '';
+        if (connections.length === 0) {
+            const row = document.createElement('tr');
+            const cell = document.createElement('td');
+            cell.colSpan = 7;
+            cell.style.textAlign = 'center';
+            cell.style.color = '#7A8DA0';
+            cell.textContent = allConnections.length === 0 ? '当前没有读取到网络连接。' : '没有匹配的连接。';
+            row.appendChild(cell);
+            container.appendChild(row);
+        } else {
+            connections.forEach((connection) => {
+                const row = document.createElement('tr');
+                row.append(
+                    createCell(connection.Protocol || '—', 'mono'),
+                    createDirectionCell(connection.Direction),
+                    createCell(connection.ProcessName || '—'),
+                    createCell(String(connection.Pid || '—'), 'mono'),
+                    createCell(formatEndpoint(connection.LocalAddress, connection.LocalPort), 'mono'),
+                    createCell(formatEndpoint(connection.RemoteAddress, connection.RemotePort), 'mono'),
+                    createCell(connection.State || '—')
+                );
+                container.appendChild(row);
+            });
+        }
+
+        const summary = $('netSummary');
+        if (summary) {
+            const listenCount = allConnections.filter((connection) => connection.Direction === '监听').length;
+            const establishedCount = allConnections.filter((connection) => ['入站', '出站'].includes(connection.Direction)).length;
+            summary.innerHTML = `
+                <div class="summary-card"><span>连接总数</span><strong>${allConnections.length}</strong><small>TCP + UDP</small></div>
+                <div class="summary-card"><span>监听</span><strong>${listenCount}</strong><small>本地监听端点</small></div>
+                <div class="summary-card"><span>已建立</span><strong>${establishedCount}</strong><small>入站 / 出站</small></div>
+                <div class="summary-card"><span>最后刷新</span><strong>${data && data.RefreshedAt ? formatTime(data.RefreshedAt) : '—'}</strong><small>${state.networkInterval > 0 ? `${state.networkInterval} 秒刷新` : '暂停刷新'}</small></div>
+            `;
+        }
+
+        setText('netNote', data && data.Note ? data.Note : `共 ${allConnections.length} 条连接，方向按监听端口和状态推断。`);
+    }
+
+    function createDirectionCell(direction) {
+        const cell = document.createElement('td');
+        const pill = document.createElement('span');
+        pill.className = 'status-pill';
+        if (direction === '监听') {
+            pill.classList.add('is-good');
+        } else if (direction === '入站') {
+            pill.classList.add('is-bad');
+        }
+        pill.textContent = direction || '—';
+        cell.appendChild(pill);
+        return cell;
+    }
+
+    function formatEndpoint(address, port) {
+        const sAddress = String(address || '').trim();
+        if (!sAddress && !port) {
+            return '—';
+        }
+
+        const sHost = sAddress.includes(':') && !sAddress.startsWith('[') ? `[${sAddress}]` : sAddress;
+        return port ? `${sHost}:${port}` : sHost;
+    }
+
+    /* ------------------------------------------------------------ file monitors */
+
+    async function fetchFileMonitors(force = false) {
+        if (state.fileInFlight) {
+            return;
+        }
+
+        state.fileInFlight = true;
+        try {
+            const data = await requestJson(force ? '/api/filemonitors?refresh=1' : '/api/filemonitors');
+            state.fileMonitors = data;
+            renderFileMonitors();
+        } catch (error) {
+            toast(error.message || '读取文件监控失败', 'error');
+        } finally {
+            state.fileInFlight = false;
+        }
+    }
+
+    function renderFileMonitors() {
+        const container = $('fileList');
+        if (!container) {
+            return;
+        }
+
+        const data = state.fileMonitors;
+        const monitors = data && Array.isArray(data.Monitors) ? data.Monitors : [];
+        setText('fileUpdated', data && data.RefreshedAt ? `更新于 ${formatDateTime(data.RefreshedAt)}` : '—');
+        const fileAdd = $('fileAdd');
+        if (fileAdd) {
+            fileAdd.hidden = !state.adminMode;
+        }
+
+        container.innerHTML = '';
+        if (monitors.length === 0) {
+            const row = document.createElement('tr');
+            const cell = document.createElement('td');
+            cell.colSpan = 7;
+            cell.style.textAlign = 'center';
+            cell.style.color = '#7A8DA0';
+            cell.textContent = state.adminMode ? '尚未添加监控对象。点击“新增监控”开始。' : '尚未添加监控对象。';
+            row.appendChild(cell);
+            container.appendChild(row);
+        } else {
+            monitors.forEach((monitor) => {
+                const row = document.createElement('tr');
+                const pathCell = createCell(monitor.Path || '—', 'mono table-path');
+                pathCell.title = monitor.Path || '';
+                const keywordCell = createCell(monitor.Keyword || '—', 'mono');
+                const modeCell = createCell(monitor.Wildcard ? '通配符' : '文本');
+                const hitsCell = createCell(String(monitor.Hits ?? 0), 'mono');
+                const statusCell = document.createElement('td');
+                const status = document.createElement('span');
+                status.className = 'status-pill';
+                if (monitor.Error) {
+                    status.classList.add('is-bad');
+                    status.textContent = monitor.Error;
+                    status.title = monitor.Error;
+                } else if (!monitor.Exists) {
+                    status.classList.add('is-bad');
+                    status.textContent = '文件不存在';
+                } else {
+                    status.classList.add('is-good');
+                    status.textContent = monitor.Truncated ? '已截断' : '正常';
+                }
+                statusCell.appendChild(status);
+                const scannedCell = createCell(monitor.ScannedAt ? formatDateTime(monitor.ScannedAt) : '—');
+
+                const actionCell = document.createElement('td');
+                actionCell.className = 'align-right';
+                const actions = document.createElement('span');
+                actions.className = 'table-actions';
+                const detailButton = document.createElement('button');
+                detailButton.type = 'button';
+                detailButton.className = 'btn-mini';
+                detailButton.textContent = '详情';
+                detailButton.addEventListener('click', () => openFileDetail(monitor.Id));
+                actions.appendChild(detailButton);
+
+                if (state.adminMode) {
+                    const deleteButton = document.createElement('button');
+                    deleteButton.type = 'button';
+                    deleteButton.className = 'btn-mini danger';
+                    deleteButton.textContent = '删除';
+                    deleteButton.addEventListener('click', () => deleteFileMonitor(monitor.Id));
+                    actions.appendChild(deleteButton);
+                }
+                actionCell.appendChild(actions);
+
+                row.append(pathCell, keywordCell, modeCell, hitsCell, statusCell, scannedCell, actionCell);
+                container.appendChild(row);
+            });
+        }
+
+        const summary = $('fileSummary');
+        if (summary) {
+            summary.innerHTML = `
+                <div class="summary-card"><span>监控文件</span><strong>${data ? data.MonitorCount : 0}</strong><small>配置对象数量</small></div>
+                <div class="summary-card"><span>命中行数</span><strong>${data ? data.TotalHits : 0}</strong><small>所有关键字合计</small></div>
+                <div class="summary-card"><span>异常对象</span><strong>${data ? data.ErrorCount : 0}</strong><small>文件缺失或读取失败</small></div>
+                <div class="summary-card"><span>最近扫描</span><strong>${data && data.RefreshedAt ? formatTime(data.RefreshedAt) : '—'}</strong><small>结果缓存 10 秒</small></div>
+            `;
+        }
+
+        setText('fileNote', data ? `监控配置持久化于 Data/file-monitors.json；最多保留前 500 行命中详情。` : '—');
+    }
+
+    function openFileAddModal() {
+        if (!state.adminMode) {
+            return;
+        }
+
+        $('filePath').value = '';
+        $('fileKeyword').value = '';
+        $('fileWildcard').checked = false;
+        openModal('fileAddModal');
+        window.setTimeout(() => $('filePath').focus(), 80);
+    }
+
+    async function submitFileMonitor() {
+        const sPath = $('filePath').value.trim();
+        const sKeyword = $('fileKeyword').value.trim();
+        if (!sPath) {
+            toast('请输入文件路径', 'warning');
+            return;
+        }
+        if (!sKeyword) {
+            toast('请输入关键字', 'warning');
+            return;
+        }
+
+        const button = $('fileAddSubmit');
+        button.disabled = true;
+        button.textContent = '添加中…';
+        try {
+            const result = await requestJson('/api/filemonitors', {
+                method: 'POST',
+                body: JSON.stringify({
+                    Path: sPath,
+                    Keyword: sKeyword,
+                    Wildcard: $('fileWildcard').checked
+                })
+            });
+            if (result.Success) {
+                toast(result.Message || '已添加监控对象', 'success');
+                closeModal('fileAddModal');
+                fetchFileMonitors(true);
+            } else {
+                toast(result.Message || '添加失败', 'error');
+            }
+        } catch (error) {
+            toast(error.message || '添加监控对象失败', 'error');
+            if (error.status === 403) {
+                applyAdminMode(false);
+                fetchOverview();
+            }
+        } finally {
+            button.disabled = false;
+            button.textContent = '添加';
+        }
+    }
+
+    async function deleteFileMonitor(id) {
+        if (!id || !window.confirm('确定删除该文件监控对象吗？')) {
+            return;
+        }
+
+        try {
+            await requestJson(`/api/filemonitors/${encodeURIComponent(id)}`, { method: 'DELETE' });
+            toast('已删除监控对象', 'success');
+            fetchFileMonitors(true);
+        } catch (error) {
+            toast(error.message || '删除失败', 'error');
+            if (error.status === 403) {
+                applyAdminMode(false);
+                fetchOverview();
+            }
+        }
+    }
+
+    async function openFileDetail(id) {
+        state.fileDetailId = id;
+        setText('fileDetailTitle', '命中详情');
+        setText('fileDetailPath', '正在读取…');
+        setText('fileDetailMeta', '—');
+        $('fileDetailLines').innerHTML = '';
+        openModal('fileDetailModal');
+
+        try {
+            const data = await requestJson(`/api/filemonitors/${encodeURIComponent(id)}`);
+            setText('fileDetailTitle', data.Path || '命中详情');
+            setText('fileDetailPath', data.Path || '—');
+            const meta = data.Error
+                ? `错误：${data.Error}`
+                : `关键字：${data.Keyword || '—'} · 命中 ${data.Hits ?? 0} 行${data.Truncated ? ' · 结果已截断' : ''}`;
+            setText('fileDetailMeta', meta);
+
+            const body = $('fileDetailLines');
+            body.innerHTML = '';
+            const hits = Array.isArray(data.HitLines) ? data.HitLines : [];
+            if (hits.length === 0) {
+                const row = document.createElement('tr');
+                const cell = document.createElement('td');
+                cell.colSpan = 2;
+                cell.style.textAlign = 'center';
+                cell.style.color = '#7A8DA0';
+                cell.textContent = '没有命中行。';
+                row.appendChild(cell);
+                body.appendChild(row);
+            } else {
+                hits.forEach((hit) => {
+                    const row = document.createElement('tr');
+                    row.append(createCell(String(hit.LineNumber), 'mono'), createCell(hit.Text || '', 'mono'));
+                    body.appendChild(row);
+                });
+            }
+        } catch (error) {
+            setText('fileDetailPath', error.message || '读取详情失败');
+            setText('fileDetailMeta', '—');
+        }
+    }
+
+    /* ------------------------------------------------------------ devices */
+
+    async function fetchDevices(force = false) {
+        if (state.deviceInFlight) {
+            return;
+        }
+
+        state.deviceInFlight = true;
+        try {
+            const data = await requestJson(force ? '/api/devices?refresh=1' : '/api/devices');
+            state.devices = data;
+            renderDevices();
+        } catch (error) {
+            toast(error.message || '读取设备列表失败', 'error');
+        } finally {
+            state.deviceInFlight = false;
+        }
+    }
+
+    function renderDevices() {
+        const container = $('deviceList');
+        if (!container) {
+            return;
+        }
+
+        const data = state.devices;
+        const devices = data && Array.isArray(data.Devices) ? data.Devices : [];
+        setText('deviceUpdated', data && data.RefreshedAt ? `更新于 ${formatDateTime(data.RefreshedAt)}` : '—');
+        container.innerHTML = '';
+        if (devices.length === 0) {
+            const row = document.createElement('tr');
+            const cell = document.createElement('td');
+            cell.colSpan = 4;
+            cell.style.textAlign = 'center';
+            cell.style.color = '#7A8DA0';
+            cell.textContent = '当前没有读取到设备。';
+            row.appendChild(cell);
+            container.appendChild(row);
+        } else {
+            devices.forEach((device) => {
+                const row = document.createElement('tr');
+                row.append(
+                    createCell(device.Name || '—'),
+                    createCell(device.Class || '—'),
+                    createCell(device.BusPath || '—', 'mono table-path'),
+                    createCell(device.Status || '—')
+                );
+                container.appendChild(row);
+            });
+        }
+
+        const summary = $('deviceSummary');
+        if (summary) {
+            const classes = new Set(devices.map((device) => device.Class).filter(Boolean));
+            summary.innerHTML = `
+                <div class="summary-card"><span>设备数量</span><strong>${devices.length}</strong><small>当前已连接</small></div>
+                <div class="summary-card"><span>设备类别</span><strong>${classes.size}</strong><small>按总线/类别去重</small></div>
+                <div class="summary-card"><span>缓存周期</span><strong>1 小时</strong><small>可手动刷新</small></div>
+                <div class="summary-card"><span>最后更新</span><strong>${data && data.RefreshedAt ? formatTime(data.RefreshedAt) : '—'}</strong><small>${data && data.Note ? escapeHtml(data.Note) : '设备清单'}</small></div>
+            `;
+        }
+
+        setText('deviceNote', data && data.Note ? data.Note : `共 ${devices.length} 个设备；设备清单每小时异步刷新。`);
+    }
+
+    /* ------------------------------------------------------------ disk usage */
+
+    function openUsageModal(rootPath) {
+        if (!state.adminMode || !rootPath) {
+            return;
+        }
+
+        state.usageRoot = rootPath;
+        state.usagePath = rootPath;
+        openModal('usageModal');
+        fetchDiskUsage(rootPath);
+    }
+
+    async function fetchDiskUsage(path, force = false) {
+        if (state.usageInFlight) {
+            return;
+        }
+
+        state.usageInFlight = true;
+        setText('usageStatus', '正在读取…');
+        try {
+            const url = `/api/disks/usage?path=${encodeURIComponent(path)}${force ? '&refresh=1' : ''}`;
+            const data = await requestJson(url);
+            renderDiskUsage(data);
+        } catch (error) {
+            setText('usageStatus', '读取失败');
+            setText('usageNote', error.message || '读取目录占用失败');
+            $('usageNote').hidden = false;
+            if (error.status === 403) {
+                applyAdminMode(false);
+                fetchOverview();
+            }
+        } finally {
+            state.usageInFlight = false;
+        }
+    }
+
+    function renderDiskUsage(data) {
+        state.usagePath = data.Path || state.usagePath;
+        setText('usagePath', data.Path || '—');
+        setText('usageStatus', data.Status === 'scanning' ? '扫描中…' : data.Status === 'ready' ? '已完成' : '错误');
+        setText('usageTotal', data.TotalBytes != null ? `总大小 ${formatBytes(data.TotalBytes)}` : '—');
+        const note = $('usageNote');
+        if (data.Note) {
+            note.textContent = data.Note;
+            note.hidden = false;
+        } else {
+            note.hidden = true;
+        }
+
+        const body = $('usageList');
+        body.innerHTML = '';
+        const entries = Array.isArray(data.Entries) ? data.Entries : [];
+        if (entries.length === 0) {
+            const row = document.createElement('tr');
+            const cell = document.createElement('td');
+            cell.colSpan = 5;
+            cell.style.textAlign = 'center';
+            cell.style.color = '#7A8DA0';
+            cell.textContent = data.Status === 'scanning' ? '正在后台扫描，请稍候…' : '没有可显示的条目。';
+            row.appendChild(cell);
+            body.appendChild(row);
+        } else {
+            entries.forEach((entry) => {
+                const row = document.createElement('tr');
+                const nameCell = document.createElement('td');
+                if (entry.IsDirectory) {
+                    const link = document.createElement('button');
+                    link.type = 'button';
+                    link.className = 'usage-dir';
+                    link.textContent = entry.Name || entry.FullPath;
+                    link.addEventListener('click', () => fetchDiskUsage(entry.FullPath));
+                    nameCell.appendChild(link);
+                } else {
+                    nameCell.textContent = entry.Name || '—';
+                }
+                const typeCell = createCell(entry.IsDirectory ? '目录' : '文件');
+                const sizeCell = createCell(formatBytes(entry.SizeBytes), 'mono');
+                const countCell = createCell(String(entry.ItemCount || 0), 'mono');
+                const actionCell = document.createElement('td');
+                actionCell.className = 'align-right';
+                if (entry.IsDirectory) {
+                    const open = document.createElement('button');
+                    open.type = 'button';
+                    open.className = 'btn-mini';
+                    open.textContent = '分析';
+                    open.addEventListener('click', () => fetchDiskUsage(entry.FullPath));
+                    actionCell.appendChild(open);
+                } else {
+                    actionCell.textContent = '—';
+                }
+                row.append(nameCell, typeCell, sizeCell, countCell, actionCell);
+                body.appendChild(row);
+            });
+        }
+
+        const up = $('usageUp');
+        if (up) {
+            up.disabled = !state.usageRoot || state.usagePath === state.usageRoot;
+        }
+
+        if (state.usageTimer) {
+            window.clearTimeout(state.usageTimer);
+            state.usageTimer = null;
+        }
+        if (data.Status === 'scanning') {
+            state.usageTimer = window.setTimeout(() => {
+                if (!$('usageModal').hidden) {
+                    fetchDiskUsage(state.usagePath);
+                }
+            }, 1500);
+        }
+    }
+
+    function closeUsageModal() {
+        if (state.usageTimer) {
+            window.clearTimeout(state.usageTimer);
+            state.usageTimer = null;
+        }
+        state.usagePath = '';
+        state.usageRoot = '';
+        closeModal('usageModal');
+    }
+
+    function usageParentPath(path) {
+        const sPath = String(path || '').replace(/[\\/]+$/, '');
+        const iSlash = Math.max(sPath.lastIndexOf('/'), sPath.lastIndexOf('\\'));
+        if (iSlash <= 0) {
+            return state.usageRoot || sPath;
+        }
+        const sParent = sPath.slice(0, iSlash);
+        return sParent.length < state.usageRoot.length ? state.usageRoot : sParent;
+    }
+
+    function createCell(text, className) {
+        const cell = document.createElement('td');
+        if (className) {
+            cell.className = className;
+        }
+        cell.textContent = text ?? '—';
+        return cell;
+    }
+
     /* ------------------------------------------------------------ tools */
 
     async function fetchTools() {
@@ -2013,6 +2901,76 @@
         }
     }
 
+    function wireFeatureControls() {
+        const procFilter = $('procFilter');
+        if (procFilter) {
+            procFilter.addEventListener('input', (event) => {
+                state.processFilter = event.target.value;
+                renderProcesses();
+            });
+        }
+        $$('#procMode button').forEach((button) => {
+            button.addEventListener('click', () => {
+                state.processMode = button.dataset.mode === 'tree' ? 'tree' : 'list';
+                $$('#procMode button').forEach((item) => item.classList.toggle('is-active', item === button));
+                renderProcesses();
+            });
+        });
+        const procInterval = $('procInterval');
+        if (procInterval) {
+            procInterval.addEventListener('change', () => {
+                state.processInterval = Number(procInterval.value) || 0;
+                if (state.page === 'processes') {
+                    scheduleProcessRefresh();
+                }
+                renderProcesses();
+            });
+        }
+        $('procRefresh')?.addEventListener('click', () => fetchProcesses(true));
+        $('procKill')?.addEventListener('click', killSelectedProcesses);
+        $('procSelectAll')?.addEventListener('change', (event) => {
+            const checked = Boolean(event.target.checked);
+            $$('#procList input[type="checkbox"]').forEach((checkbox) => {
+                const pid = Number(checkbox.dataset.pid);
+                if (!Number.isFinite(pid)) {
+                    return;
+                }
+                if (checked) {
+                    state.processSelected.add(pid);
+                } else {
+                    state.processSelected.delete(pid);
+                }
+            });
+            renderProcesses();
+        });
+
+        $('netFilter')?.addEventListener('input', (event) => {
+            state.networkFilter = event.target.value;
+            renderNetwork();
+        });
+        const netInterval = $('netInterval');
+        if (netInterval) {
+            netInterval.addEventListener('change', () => {
+                state.networkInterval = Number(netInterval.value) || 0;
+                if (state.page === 'network') {
+                    scheduleNetworkRefresh();
+                }
+                renderNetwork();
+            });
+        }
+        $('netRefresh')?.addEventListener('click', () => fetchNetwork(true));
+
+        $('fileRefresh')?.addEventListener('click', () => fetchFileMonitors(true));
+        $('fileAdd')?.addEventListener('click', openFileAddModal);
+        $('fileKeyword')?.addEventListener('input', (event) => {
+            if (/[*?]/.test(event.target.value)) {
+                $('fileWildcard').checked = true;
+            }
+        });
+
+        $('deviceRefresh')?.addEventListener('click', () => fetchDevices(true));
+    }
+
     function wireModals() {
         $('toolClose').addEventListener('click', () => closeModal('toolModal'));
         $('toolCancel').addEventListener('click', () => closeModal('toolModal'));
@@ -2025,6 +2983,18 @@
         $('mountCancel').addEventListener('click', () => closeModal('mountModal'));
         $('diskClose').addEventListener('click', () => closeModal('diskModal'));
         $('diskCloseX').addEventListener('click', () => closeModal('diskModal'));
+        $('usageClose').addEventListener('click', closeUsageModal);
+        $('usageCloseX').addEventListener('click', closeUsageModal);
+        $('usageUp').addEventListener('click', () => {
+            if (state.usagePath && state.usagePath !== state.usageRoot) {
+                fetchDiskUsage(usageParentPath(state.usagePath));
+            }
+        });
+        $('fileAddCloseX').addEventListener('click', () => closeModal('fileAddModal'));
+        $('fileAddCancel').addEventListener('click', () => closeModal('fileAddModal'));
+        $('fileAddSubmit').addEventListener('click', submitFileMonitor);
+        $('fileDetailClose').addEventListener('click', () => closeModal('fileDetailModal'));
+        $('fileDetailCloseX').addEventListener('click', () => closeModal('fileDetailModal'));
         $('mountSubmit').addEventListener('click', submitMount);
         $('mountName').addEventListener('input', (event) => {
             if (state.mountAdminMode) {
@@ -2159,6 +3129,7 @@
         wireModals();
         wireRangeControls();
         wireAdminControls();
+        wireFeatureControls();
         updateClock();
         window.setInterval(updateClock, 1000);
 

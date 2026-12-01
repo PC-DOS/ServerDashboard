@@ -20,6 +20,19 @@
   - Linux 下额外列出已连接但未挂载的块设备，支持“挂载”到 `/mnt/{设备节点}`，以及“高级”自定义 `/mnt/` 下的挂载点；管理员模式下“高级”可直接输入任意绝对路径，目录不存在时自动创建。
   - Linux 磁盘枚举异步执行：`lsblk` 最长等待 3 秒、`df` 最长等待 2 秒；快照缓存 10 秒，轮询优先返回旧快照并由后台刷新，手动“刷新”会强制重扫。
   - 管理员模式下，Linux 已挂载卷可执行 `umount`（`/`、`/boot` 等关键挂载点会被拒绝）。
+  - 管理员模式下可为每个已挂载卷打开“占用分析”，按目录/文件列出大小、文件数，并支持逐级进入；根目录每小时后台异步扫描并缓存。
+- **进程管理（管理员）**
+  - 列出进程名、PID/父 PID、可执行路径、命令行、用户、CPU、内存。
+  - 支持列表/进程树切换、文本过滤、多选批量结束进程。
+  - 默认 25 秒刷新，可切换 5 秒或暂停。
+- **网络连接（管理员）**
+  - 列出 TCP/UDP 连接、监听端口、协议、方向、进程、本地/目标地址和状态。
+  - 默认 25 秒刷新，可切换 5 秒或暂停。
+- **文件监控**
+  - 统计指定文件中包含关键字的行数；支持文本匹配和 `*`/`?` 通配符。
+  - 管理员可新增/删除监控对象；配置持久化到 `Data/file-monitors.json`，详情显示命中行。
+- **设备管理**
+  - 列出 Windows PnP 设备或 Linux sysfs 设备名称、类别、总线路径和状态；缓存 1 小时，可手动刷新。
 - **管理员模式**
   - 左下角输入管理员密码进入；会话保存在 HttpOnly Cookie 中，默认 8 小时有效。
   - 可隐藏仅管理员可见的运维工具；重载工具与磁盘操作需要管理员会话。
@@ -29,7 +42,7 @@
   - 点击磁贴弹出参数窗口，执行预定义命令序列，并按 `ResultPromptType` 展示结果。
 - **配置与数据**
   - 启动时读取 `Config.cfg`，运行期间每 5 分钟自动重载（端口除外）。
-  - 历史采样与运行日志以 JSON 写入 `Data` 目录；每周清理过期记录。
+  - 历史采样与运行日志以 JSON 写入 `Data` 目录；文件监控定义保存到 `Data/file-monitors.json`；每周清理过期记录。
 - **安全**
   - 启动时检查管理员 / root 权限。
   - 基于 IP 的每秒命令提交限流；每个工具可用 `TrafficControlOverride` 覆盖限流值。
@@ -46,6 +59,7 @@
 | 运行环境 | **无 .NET 运行时依赖**（自包含发布） |
 | Linux 运行库 | glibc 2.31+（Ubuntu 22.04/24.04 均满足） |
 | 磁盘管理依赖 | util-linux（提供 `lsblk`、`mount`，Ubuntu 默认安装） |
+| 进程/网络依赖 | Windows PowerShell（系统自带）；Linux `ss`（iproute2，Ubuntu 默认安装） |
 | SMART 可选依赖 | Linux：`smartmontools`（`smartctl`）；Windows：PowerShell Storage 模块（系统自带） |
 | GPU 可选依赖 | NVIDIA 驱动自带的 `nvidia-smi`；Linux AMD 使用内核 amdgpu sysfs；`lspci`（pciutils）可选，用于完善 GPU 名称 |
 | CPU 温度 | Linux 通过 hwmon/thermal zone；Windows 通过 ACPI/WMI 尽力读取，部分服务器/虚拟机不暴露该传感器 |
@@ -339,6 +353,7 @@ Data/
 - 历史文件记录 CPU/内存占用率、CPU 温度、网络速率与各 GPU 的利用率/显存占用率/温度。
 - 内存中保留最近 10 分钟（300 个采样点，2 秒一次）用于 10 分钟图表，启动时会从历史文件预填最近数据；1 小时至 1 周范围从按日 JSON 历史文件读取并按时间桶降采样，最多约 360 个点。
 - 日志每 3 秒批量落盘；Error 级别立即落盘。
+- 文件监控定义保存到 `Data/file-monitors.json`，监控结果仅缓存在内存中。
 - 启动时及此后每 7 天清理一次超过 30 天的历史/日志文件。
 - 若程序目录不可写，Windows 回退到 `%ProgramData%\ServerDashboard\Data`，Linux 回退到 `/var/lib/server-dashboard`；仍不可写时使用临时目录。启动日志会打印实际数据目录。
 - 不依赖数据库。
@@ -447,6 +462,15 @@ Release/                            # 构建产物
 | POST | `/api/disks/mount` | Linux 挂载，Body：`{"Device":"/dev/sda1","MountName":"data1"}`；管理员可将 `MountName` 设为任意绝对路径 |
 | POST | `/api/disks/unmount` | Linux 卸载（要求管理员会话），Body：`{"Device":"/dev/sda1","MountPoint":"/mnt/data1"}` |
 | POST | `/api/disks/detail` | 磁盘详情与 SMART，Body：`{"Device":"C:","MountPoint":"C:\\"}` |
+| GET | `/api/disks/usage?path=C:\\` | 目录占用分析（管理员）；首次返回 scanning，前端轮询 |
+| GET | `/api/processes` | 进程列表（管理员）；`?refresh=1` 强制刷新 |
+| POST | `/api/processes/kill` | 批量结束进程（管理员），Body：`{"Pids":[123,456]}` |
+| GET | `/api/network` | TCP/UDP 连接列表（管理员）；`?refresh=1` 强制刷新 |
+| GET | `/api/filemonitors` | 文件监控摘要与命中数；`?refresh=1` 强制扫描 |
+| POST | `/api/filemonitors` | 新增文件监控（管理员），Body：`{"Path":"...","Keyword":"error","Wildcard":false}` |
+| DELETE | `/api/filemonitors/{id}` | 删除文件监控（管理员） |
+| GET | `/api/filemonitors/{id}` | 命中行详情 |
+| GET | `/api/devices` | 设备清单；`?refresh=1` 强制刷新 |
 | GET | `/api/icon?path=Icons/lock.png` | 图标（限制在 Icons / FavIcons 目录或内嵌图标） |
 | GET | `/api/health` | 健康检查 |
 
@@ -476,11 +500,14 @@ Release/                            # 构建产物
 - 2 × NVIDIA GeForce RTX 3090（`nvidia-smi` 正常）；
 - 8 个 Windows 卷（型号通过 `IOCTL_STORAGE_QUERY_PROPERTY` 正确读取）。
 
-已验证：主页实时指标与图表、温度面板与范围切换、配置热重载、工具执行（`IsSuccess` / `RawResult` 路径）、注入拦截、429 限流、磁盘列表与磁盘详情/SMART 弹窗、图标回退、服务安装与启动（Windows）。
+已验证：主页实时指标与图表、温度面板与范围切换、配置热重载、工具执行（`IsSuccess` / `RawResult` 路径）、注入拦截、429 限流、磁盘列表与磁盘详情/SMART 弹窗、图标回退、服务安装与启动（Windows）；进程列表/树/过滤/结束、网络连接、文件监控增删/命中详情、设备清单、磁盘占用分析（Windows）。
 
 已知限制：
 
-- 本次构建环境为 Windows，Linux 版本已成功交叉编译并生成自包含单文件，但**未在真实 Ubuntu 主机上做运行验证**。首次部署建议执行 `./start-dashboard.sh --check`，再以 `--install-deps` 安装 util-linux、pciutils 与 smartmontools。Linux 专用代码路径包括 `/proc`、`/sys`、`lsblk`、`smartctl`、`mount` 与 systemd 单元。
+- 本次构建环境为 Windows，Linux 版本已成功交叉编译并生成自包含单文件，但**未在真实 Ubuntu 主机上做运行验证**。首次部署建议执行 `./start-dashboard.sh --check`，再以 `--install-deps` 安装 util-linux、pciutils 与 smartmontools。Linux 专用代码路径包括 `/proc`、`/sys`、`lsblk`、`ss`、`smartctl`、`mount` 与 systemd 单元。
+- 进程 CPU 百分比通过相邻两次采样差值计算，首次打开页面时可能显示 0 或较低值，刷新后稳定；进程/连接/设备列表均受系统权限与命令可用性影响。
+- 文件监控按行读取文本文件，最多扫描 500,000 行并保留前 500 行命中详情；超过 50 MB 的文件会标记为可能截断，不适合作为二进制文件检查工具。
+- 磁盘占用分析会对目录递归求和，根目录首次扫描可能持续较长时间；扫描在后台进行并缓存 1 小时，关键系统目录/伪文件系统会被跳过。
 - CPU 温度依赖硬件与驱动暴露传感器：Linux 读取 hwmon/thermal zone；Windows 通过 ACPI/WMI 尽力读取，部分服务器、虚拟机或 Hyper-V 环境不提供该数据，此时页面显示 `—`，不会伪造数值。
 - Windows 磁盘 SMART 使用 PowerShell Storage Reliability 计数器，通常提供健康状态、温度、磨损与序列号，但不提供完整 ATA/NVMe 属性表；需要完整属性表时可在 Windows 安装 smartmontools 后自行扩展。Linux 的 SMART 属性表依赖 smartmontools。
 - Windows 非 NVIDIA GPU 的实时利用率与温度未接入 PDH/DXGI；仅展示注册表中的型号与显存。

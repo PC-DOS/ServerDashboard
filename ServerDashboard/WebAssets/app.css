@@ -1248,6 +1248,8 @@ code {
     display: flex;
     align-items: center;
     gap: 14px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
 }
 
 .updated-at {
@@ -2209,6 +2211,185 @@ code {
 
 /* ---------------------------------------------------------- responsive */
 
+/* ---------------------------------------------------------- feature pages */
+
+.table-filter {
+    width: 260px;
+    height: 34px;
+    padding: 0 10px;
+    border: 1px solid var(--line-strong);
+    background: #FFFFFF;
+    color: var(--ink);
+    font-size: 11.5px;
+}
+
+.table-filter:focus {
+    outline: 2px solid var(--blue);
+    outline-offset: -2px;
+}
+
+.select-input {
+    height: 34px;
+    padding: 0 8px;
+    border: 1px solid var(--line-strong);
+    background: #FFFFFF;
+    color: var(--ink-soft);
+    font-size: 11px;
+}
+
+.segmented {
+    display: flex;
+}
+
+.segmented button {
+    height: 34px;
+    padding: 0 11px;
+    border: 1px solid var(--line-strong);
+    border-left: 0;
+    background: #FFFFFF;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.segmented button:first-child {
+    border-left: 1px solid var(--line-strong);
+}
+
+.segmented button.is-active {
+    border-color: var(--blue);
+    background: var(--blue);
+    color: #FFFFFF;
+}
+
+.btn.danger {
+    border-color: #A4262C;
+    background: #A4262C;
+    color: #FFFFFF;
+}
+
+.btn.danger:hover {
+    border-color: #7A1C20;
+    background: #7A1C20;
+}
+
+.btn.danger:disabled {
+    background: #A4262C;
+}
+
+.check-cell {
+    width: 34px;
+    text-align: center !important;
+}
+
+.check-cell input {
+    width: 14px;
+    height: 14px;
+    accent-color: var(--blue);
+}
+
+.process-table td {
+    vertical-align: top;
+}
+
+.process-tree-indent {
+    display: inline-block;
+    color: var(--line-strong);
+    white-space: pre;
+}
+
+.mono {
+    font-family: "Cascadia Mono", "Consolas", "SFMono-Regular", monospace;
+    font-size: 11px;
+}
+
+.table-path {
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.table-command {
+    max-width: 360px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.status-pill {
+    display: inline-block;
+    padding: 2px 6px;
+    background: var(--panel-dark);
+    color: var(--ink-soft);
+    font-size: 9.5px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.status-pill.is-good {
+    background: #DFF6DD;
+    color: #107C10;
+}
+
+.status-pill.is-bad {
+    background: #FDE7E9;
+    color: #A4262C;
+}
+
+.usage-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 10px;
+}
+
+.usage-toolbar code {
+    flex: 1 1 auto;
+    overflow: hidden;
+    color: var(--blue-deep);
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.usage-status {
+    color: var(--muted);
+    font-size: 10.5px;
+}
+
+.usage-dir {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--blue);
+    font: inherit;
+    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
+}
+
+.usage-dir:hover {
+    text-decoration: underline;
+}
+
+.check-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 10px 0;
+    color: var(--ink-soft);
+    font-size: 12px;
+}
+
+.check-line input {
+    width: 14px;
+    height: 14px;
+    accent-color: var(--blue);
+}
+
 @media (max-width: 1280px) {
     .host-strip {
         grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2260,6 +2441,14 @@ code {
     .brand-icon {
         width: 30px;
         height: 30px;
+    }
+
+    .page-actions {
+        justify-content: flex-start;
+    }
+
+    .table-filter {
+        width: min(100%, 320px);
     }
 
     .topbar-main {
@@ -2337,6 +2526,15 @@ code {
     .chart-axis span {
         right: 4px;
         font-size: 8px;
+    }
+
+    .page-actions,
+    .table-filter {
+        width: 100%;
+    }
+
+    .table-filter {
+        flex: 1 1 100%;
     }
 
     .host-strip,

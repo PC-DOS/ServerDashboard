@@ -23,7 +23,7 @@ public sealed class CommandRunner
 
     public Task<CommandResult> RunShellCommandAsync(string sCommand, CancellationToken oCancellationToken = default)
     {
-        return RunInternalAsync(sCommand, sCommand, null, 60, oCancellationToken);
+        return RunInternalAsync(sCommand, sCommand, null, 60, MaxCaptureCharacters, oCancellationToken);
     }
 
     public Task<CommandResult> RunDirectAsync(string sFileName, IReadOnlyList<string> lstArguments, CancellationToken oCancellationToken = default)
@@ -31,7 +31,20 @@ public sealed class CommandRunner
         string sDisplayCommand = lstArguments.Count == 0
             ? sFileName
             : sFileName + " " + string.Join(' ', lstArguments.Select(QuoteForDisplay));
-        return RunInternalAsync(sDisplayCommand, null, (sFileName, lstArguments), 30, oCancellationToken);
+        return RunInternalAsync(sDisplayCommand, null, (sFileName, lstArguments), 30, MaxCaptureCharacters, oCancellationToken);
+    }
+
+    /// <summary>用于进程/连接/设备等可能产生较大 JSON 输出的只读采集。</summary>
+    public Task<CommandResult> RunDirectLargeAsync(
+        string sFileName,
+        IReadOnlyList<string> lstArguments,
+        CancellationToken oCancellationToken = default,
+        int iMaxCaptureCharacters = 8 * 1024 * 1024)
+    {
+        string sDisplayCommand = lstArguments.Count == 0
+            ? sFileName
+            : sFileName + " " + string.Join(' ', lstArguments.Select(QuoteForDisplay));
+        return RunInternalAsync(sDisplayCommand, null, (sFileName, lstArguments), 30, iMaxCaptureCharacters, oCancellationToken);
     }
 
     private async Task<CommandResult> RunInternalAsync(
@@ -39,6 +52,7 @@ public sealed class CommandRunner
         string? sShellCommand,
         (string FileName, IReadOnlyList<string> Arguments)? oDirect,
         int iTimeoutSeconds,
+        int iMaxCaptureCharacters,
         CancellationToken oCancellationToken)
     {
         ProcessStartInfo oStartInfo = new()
@@ -102,8 +116,8 @@ public sealed class CommandRunner
             };
         }
 
-        Task<string> oStdOutTask = ReadLimitedAsync(oProcess.StandardOutput);
-        Task<string> oStdErrTask = ReadLimitedAsync(oProcess.StandardError);
+        Task<string> oStdOutTask = ReadLimitedAsync(oProcess.StandardOutput, iMaxCaptureCharacters);
+        Task<string> oStdErrTask = ReadLimitedAsync(oProcess.StandardError, iMaxCaptureCharacters);
 
         using CancellationTokenSource oTimeoutSource = CancellationTokenSource.CreateLinkedTokenSource(oCancellationToken);
         oTimeoutSource.CancelAfter(TimeSpan.FromSeconds(iTimeoutSeconds));
@@ -161,12 +175,12 @@ public sealed class CommandRunner
         {
             Command = sDisplayCommand,
             ExitCode = iExitCode,
-            Output = Truncate(sOutput, MaxCaptureCharacters),
+            Output = Truncate(sOutput, iMaxCaptureCharacters),
             TimedOut = bTimedOut
         };
     }
 
-    private static async Task<string> ReadLimitedAsync(StreamReader oReader)
+    private static async Task<string> ReadLimitedAsync(StreamReader oReader, int iMaxCaptureCharacters)
     {
         char[] arrBuffer = new char[4096];
         StringBuilder oBuilder = new();
@@ -178,9 +192,9 @@ public sealed class CommandRunner
                 break;
             }
 
-            if (oBuilder.Length < MaxCaptureCharacters)
+            if (oBuilder.Length < iMaxCaptureCharacters)
             {
-                int iRemaining = MaxCaptureCharacters - oBuilder.Length;
+                int iRemaining = iMaxCaptureCharacters - oBuilder.Length;
                 oBuilder.Append(arrBuffer, 0, Math.Min(iRead, iRemaining));
             }
         }

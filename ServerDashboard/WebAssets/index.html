@@ -32,6 +32,10 @@
             <nav class="nav" aria-label="主导航">
                 <button class="nav-item is-active" data-page="home" type="button" title="主页">主页</button>
                 <button class="nav-item" data-page="disks" type="button" title="磁盘管理">磁盘管理</button>
+                <button class="nav-item" data-page="processes" data-admin-only="1" type="button" title="进程管理" hidden>进程管理</button>
+                <button class="nav-item" data-page="network" data-admin-only="1" type="button" title="网络连接" hidden>网络连接</button>
+                <button class="nav-item" data-page="files" type="button" title="文件监控">文件监控</button>
+                <button class="nav-item" data-page="devices" type="button" title="设备管理">设备管理</button>
                 <button class="nav-item" data-page="tools" type="button" title="运维工具">运维工具</button>
             </nav>
 
@@ -265,6 +269,117 @@
                 </article>
             </section>
 
+            <!-- 进程管理（管理员） -->
+            <section class="page" id="page-processes" data-admin-only="1" hidden>
+                <div class="page-head">
+                    <p class="page-lead">查看当前进程，支持列表/进程树、过滤、批量结束和 5/25 秒刷新。</p>
+                    <div class="page-actions">
+                        <input class="table-filter" id="procFilter" type="search" placeholder="过滤 PID / 进程 / 用户 / 路径" autocomplete="off">
+                        <div class="segmented" id="procMode">
+                            <button class="is-active" type="button" data-mode="list">列表</button>
+                            <button type="button" data-mode="tree">进程树</button>
+                        </div>
+                        <select class="select-input" id="procInterval" aria-label="刷新频率">
+                            <option value="25">25 秒刷新</option>
+                            <option value="5">5 秒刷新</option>
+                            <option value="0">暂停刷新</option>
+                        </select>
+                        <button class="btn ghost" type="button" id="procRefresh">刷新</button>
+                        <button class="btn danger" type="button" id="procKill" disabled>结束进程</button>
+                    </div>
+                </div>
+                <div class="summary-grid" id="procSummary"></div>
+                <article class="panel">
+                    <div class="table-wrap">
+                        <table class="data-table process-table">
+                            <thead>
+                            <tr>
+                                <th class="check-cell"><input type="checkbox" id="procSelectAll" aria-label="全选"></th>
+                                <th>PID</th><th>进程</th><th>用户</th><th>CPU</th><th>内存</th><th>可执行文件</th><th>命令行</th>
+                            </tr>
+                            </thead>
+                            <tbody id="procList"></tbody>
+                        </table>
+                    </div>
+                    <p class="panel-footnote" id="procNote">—</p>
+                </article>
+            </section>
+
+            <!-- 网络连接（管理员） -->
+            <section class="page" id="page-network" data-admin-only="1" hidden>
+                <div class="page-head">
+                    <p class="page-lead">当前 TCP/UDP 连接、监听端口及所属进程。</p>
+                    <div class="page-actions">
+                        <input class="table-filter" id="netFilter" type="search" placeholder="过滤进程 / 地址 / 端口 / 状态" autocomplete="off">
+                        <select class="select-input" id="netInterval" aria-label="刷新频率">
+                            <option value="25">25 秒刷新</option>
+                            <option value="5">5 秒刷新</option>
+                            <option value="0">暂停刷新</option>
+                        </select>
+                        <button class="btn ghost" type="button" id="netRefresh">刷新</button>
+                    </div>
+                </div>
+                <div class="summary-grid" id="netSummary"></div>
+                <article class="panel">
+                    <div class="table-wrap">
+                        <table class="data-table">
+                            <thead>
+                            <tr><th>协议</th><th>方向</th><th>进程</th><th>PID</th><th>本地地址</th><th>目标地址</th><th>状态</th></tr>
+                            </thead>
+                            <tbody id="netList"></tbody>
+                        </table>
+                    </div>
+                    <p class="panel-footnote" id="netNote">—</p>
+                </article>
+            </section>
+
+            <!-- 文件监控 -->
+            <section class="page" id="page-files" hidden>
+                <div class="page-head">
+                    <p class="page-lead">统计指定文件中包含关键字的行；关键字支持文本或通配符。</p>
+                    <div class="page-actions">
+                        <span class="updated-at" id="fileUpdated">—</span>
+                        <button class="btn ghost" type="button" id="fileRefresh">刷新</button>
+                        <button class="btn primary" type="button" id="fileAdd" hidden>新增监控</button>
+                    </div>
+                </div>
+                <div class="summary-grid" id="fileSummary"></div>
+                <article class="panel">
+                    <div class="table-wrap">
+                        <table class="data-table">
+                            <thead>
+                            <tr><th>文件路径</th><th>关键字</th><th>模式</th><th>命中行数</th><th>状态</th><th>扫描时间</th><th class="align-right">操作</th></tr>
+                            </thead>
+                            <tbody id="fileList"></tbody>
+                        </table>
+                    </div>
+                    <p class="panel-footnote" id="fileNote">—</p>
+                </article>
+            </section>
+
+            <!-- 设备管理 -->
+            <section class="page" id="page-devices" hidden>
+                <div class="page-head">
+                    <p class="page-lead">当前已连接设备及其总线路径；默认缓存 1 小时，可在需要时手动刷新。</p>
+                    <div class="page-actions">
+                        <span class="updated-at" id="deviceUpdated">—</span>
+                        <button class="btn ghost" type="button" id="deviceRefresh">刷新</button>
+                    </div>
+                </div>
+                <div class="summary-grid" id="deviceSummary"></div>
+                <article class="panel">
+                    <div class="table-wrap">
+                        <table class="data-table">
+                            <thead>
+                            <tr><th>设备名称</th><th>类别</th><th>总线路径</th><th>状态</th></tr>
+                            </thead>
+                            <tbody id="deviceList"></tbody>
+                        </table>
+                    </div>
+                    <p class="panel-footnote" id="deviceNote">—</p>
+                </article>
+            </section>
+
             <!-- 运维工具 -->
             <section class="page" id="page-tools" hidden>
                 <div class="page-head">
@@ -357,6 +472,93 @@
                 <button class="btn ghost" type="button" id="mountCancel">取消</button>
                 <button class="btn primary" type="button" id="mountSubmit">挂载</button>
             </div>
+        </div>
+    </div>
+</div>
+
+<!-- 目录占用分析弹窗 -->
+<div class="modal-layer" id="usageModal" hidden>
+    <div class="modal modal-disk" role="dialog" aria-modal="true" aria-labelledby="usageTitle">
+        <div class="modal-head">
+            <div class="modal-head-icon modal-head-icon-static">DIR</div>
+            <div class="modal-heading">
+                <span class="eyebrow">DISK USAGE</span>
+                <h3 id="usageTitle">占用分析</h3>
+            </div>
+            <button class="icon-btn" type="button" id="usageCloseX" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body">
+            <div class="usage-toolbar">
+                <code id="usagePath">—</code>
+                <span class="usage-status" id="usageStatus">—</span>
+                <button class="btn-mini" type="button" id="usageUp">上一级</button>
+            </div>
+            <div class="detail-message" id="usageNote" hidden></div>
+            <div class="table-wrap">
+                <table class="data-table">
+                    <thead><tr><th>名称</th><th>类型</th><th>大小</th><th>文件数</th><th class="align-right">操作</th></tr></thead>
+                    <tbody id="usageList"></tbody>
+                </table>
+            </div>
+        </div>
+        <div class="modal-foot">
+            <span class="modal-hint" id="usageTotal">—</span>
+            <div class="modal-actions"><button class="btn primary" type="button" id="usageClose">关闭</button></div>
+        </div>
+    </div>
+</div>
+
+<!-- 新增文件监控弹窗 -->
+<div class="modal-layer" id="fileAddModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="fileAddTitle">
+        <div class="modal-head">
+            <div class="modal-head-icon modal-head-icon-static">FILE</div>
+            <div class="modal-heading">
+                <span class="eyebrow">FILE MONITOR</span>
+                <h3 id="fileAddTitle">新增监控对象</h3>
+            </div>
+            <button class="icon-btn" type="button" id="fileAddCloseX" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body">
+            <label class="field"><span>文件路径</span><input id="filePath" type="text" maxlength="1024" placeholder="例如 C:\Logs\app.log 或 /var/log/syslog" autocomplete="off" spellcheck="false"></label>
+            <label class="field"><span>关键字</span><input id="fileKeyword" type="text" maxlength="256" placeholder="例如 error 或 *error*" autocomplete="off" spellcheck="false"></label>
+            <label class="check-line"><input id="fileWildcard" type="checkbox"> 使用通配符（* 匹配任意字符，? 匹配单个字符）</label>
+            <p class="hint">文本模式为不区分大小写的包含匹配；通配符模式匹配整行。大文件最多扫描 500,000 行。</p>
+        </div>
+        <div class="modal-foot">
+            <span class="modal-hint">仅管理员可新增或删除</span>
+            <div class="modal-actions">
+                <button class="btn ghost" type="button" id="fileAddCancel">取消</button>
+                <button class="btn primary" type="button" id="fileAddSubmit">添加</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 文件命中详情弹窗 -->
+<div class="modal-layer" id="fileDetailModal" hidden>
+    <div class="modal modal-disk" role="dialog" aria-modal="true" aria-labelledby="fileDetailTitle">
+        <div class="modal-head">
+            <div class="modal-head-icon modal-head-icon-static">HIT</div>
+            <div class="modal-heading">
+                <span class="eyebrow">MATCHING LINES</span>
+                <h3 id="fileDetailTitle">命中详情</h3>
+            </div>
+            <button class="icon-btn" type="button" id="fileDetailCloseX" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body">
+            <p class="modal-sub" id="fileDetailPath">—</p>
+            <p class="detail-message" id="fileDetailMeta">—</p>
+            <div class="table-wrap">
+                <table class="data-table">
+                    <thead><tr><th>行号</th><th>内容</th></tr></thead>
+                    <tbody id="fileDetailLines"></tbody>
+                </table>
+            </div>
+        </div>
+        <div class="modal-foot">
+            <span class="modal-hint">最多显示前 500 行命中内容</span>
+            <div class="modal-actions"><button class="btn primary" type="button" id="fileDetailClose">关闭</button></div>
         </div>
     </div>
 </div>

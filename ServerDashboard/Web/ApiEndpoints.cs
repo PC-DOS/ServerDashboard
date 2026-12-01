@@ -4,9 +4,13 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using ServerDashboard.Configuration;
+using ServerDashboard.Devices;
 using ServerDashboard.Disks;
 using ServerDashboard.Logging;
 using ServerDashboard.Metrics;
+using ServerDashboard.Monitoring;
+using ServerDashboard.Network;
+using ServerDashboard.Processes;
 using ServerDashboard.Security;
 using ServerDashboard.Services;
 using ServerDashboard.State;
@@ -34,6 +38,11 @@ public static class ApiEndpoints
         CommandRunner oCommandRunner = oApp.Services.GetRequiredService<CommandRunner>();
         RateLimiter oRateLimiter = oApp.Services.GetRequiredService<RateLimiter>();
         AdminAuthService oAdminAuthService = oApp.Services.GetRequiredService<AdminAuthService>();
+        DiskUsageService oDiskUsageService = oApp.Services.GetRequiredService<DiskUsageService>();
+        ProcessService oProcessService = oApp.Services.GetRequiredService<ProcessService>();
+        NetworkConnectionService oNetworkService = oApp.Services.GetRequiredService<NetworkConnectionService>();
+        FileMonitorService oFileMonitorService = oApp.Services.GetRequiredService<FileMonitorService>();
+        DeviceInventoryService oDeviceService = oApp.Services.GetRequiredService<DeviceInventoryService>();
 
         MapAsset(oApp, oWebAssets, "/");
         MapAsset(oApp, oWebAssets, "/index.html");
@@ -583,6 +592,167 @@ public static class ApiEndpoints
 
             DiskDetailSnapshot oSnapshot = await oDiskDetailService.GetDetailAsync(oRequest, CancellationToken.None);
             await WriteJsonAsync(oContext, oSnapshot, DashboardJsonContext.Default.DiskDetailSnapshot);
+        });
+
+        oApp.MapGet("/api/processes", async oContext =>
+        {
+            if (!oAdminAuthService.IsAdmin(oContext))
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status403Forbidden, "进程管理需要管理员模式");
+                return;
+            }
+
+            bool bForceRefresh = string.Equals(oContext.Request.Query["refresh"].ToString(), "1", StringComparison.Ordinal);
+            ProcessListResponse oResponse = await oProcessService.GetAsync(bForceRefresh, oContext.RequestAborted);
+            await WriteJsonAsync(oContext, oResponse, DashboardJsonContext.Default.ProcessListResponse);
+        });
+
+        oApp.MapPost("/api/processes/kill", async oContext =>
+        {
+            if (!oAdminAuthService.IsAdmin(oContext))
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status403Forbidden, "结束进程需要管理员模式");
+                return;
+            }
+
+            if (oContext.Request.ContentLength is > MaxJsonBodyBytes)
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status413PayloadTooLarge, "请求内容过大");
+                return;
+            }
+
+            ProcessKillRequest? oRequest;
+            try
+            {
+                oRequest = await JsonSerializer.DeserializeAsync(
+                    oContext.Request.Body,
+                    DashboardJsonContext.Default.ProcessKillRequest,
+                    oContext.RequestAborted);
+            }
+            catch (JsonException oException)
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, "请求 JSON 无效", oException.Message);
+                return;
+            }
+
+            ProcessKillResponse oResponse = oProcessService.Kill(oRequest?.Pids ?? new List<int>());
+            await WriteJsonAsync(oContext, oResponse, DashboardJsonContext.Default.ProcessKillResponse);
+        });
+
+        oApp.MapGet("/api/network", async oContext =>
+        {
+            if (!oAdminAuthService.IsAdmin(oContext))
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status403Forbidden, "网络连接需要管理员模式");
+                return;
+            }
+
+            bool bForceRefresh = string.Equals(oContext.Request.Query["refresh"].ToString(), "1", StringComparison.Ordinal);
+            ConnectionListResponse oResponse = await oNetworkService.GetAsync(bForceRefresh, oContext.RequestAborted);
+            await WriteJsonAsync(oContext, oResponse, DashboardJsonContext.Default.ConnectionListResponse);
+        });
+
+        oApp.MapGet("/api/filemonitors", async oContext =>
+        {
+            bool bForceRefresh = string.Equals(oContext.Request.Query["refresh"].ToString(), "1", StringComparison.Ordinal);
+            FileMonitorListResponse oResponse = await oFileMonitorService.GetListAsync(bForceRefresh, oContext.RequestAborted);
+            await WriteJsonAsync(oContext, oResponse, DashboardJsonContext.Default.FileMonitorListResponse);
+        });
+
+        oApp.MapPost("/api/filemonitors", async oContext =>
+        {
+            if (!oAdminAuthService.IsAdmin(oContext))
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status403Forbidden, "新增文件监控需要管理员模式");
+                return;
+            }
+
+            if (oContext.Request.ContentLength is > MaxJsonBodyBytes)
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status413PayloadTooLarge, "请求内容过大");
+                return;
+            }
+
+            FileMonitorRequest? oRequest;
+            try
+            {
+                oRequest = await JsonSerializer.DeserializeAsync(
+                    oContext.Request.Body,
+                    DashboardJsonContext.Default.FileMonitorRequest,
+                    oContext.RequestAborted);
+            }
+            catch (JsonException oException)
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, "请求 JSON 无效", oException.Message);
+                return;
+            }
+
+            (bool Success, string Message, string? Id) oResult = await oFileMonitorService.AddAsync(
+                oRequest ?? new FileMonitorRequest(),
+                oContext.RequestAborted);
+            await WriteJsonAsync(
+                oContext,
+                new SimpleResultDto { Success = oResult.Success, Message = oResult.Message, Detail = oResult.Id },
+                DashboardJsonContext.Default.SimpleResultDto,
+                oResult.Success ? StatusCodes.Status200OK : StatusCodes.Status400BadRequest);
+        });
+
+        oApp.MapDelete("/api/filemonitors/{id}", async oContext =>
+        {
+            if (!oAdminAuthService.IsAdmin(oContext))
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status403Forbidden, "删除文件监控需要管理员模式");
+                return;
+            }
+
+            string sId = oContext.Request.RouteValues["id"]?.ToString() ?? string.Empty;
+            bool bDeleted = await oFileMonitorService.DeleteAsync(sId, oContext.RequestAborted);
+            await WriteJsonAsync(
+                oContext,
+                new SimpleResultDto { Success = bDeleted, Message = bDeleted ? "已删除监控对象" : "监控对象不存在" },
+                DashboardJsonContext.Default.SimpleResultDto,
+                bDeleted ? StatusCodes.Status200OK : StatusCodes.Status404NotFound);
+        });
+
+        oApp.MapGet("/api/filemonitors/{id}", async oContext =>
+        {
+            string sId = oContext.Request.RouteValues["id"]?.ToString() ?? string.Empty;
+            bool bForceRefresh = string.Equals(oContext.Request.Query["refresh"].ToString(), "1", StringComparison.Ordinal);
+            FileMonitorDetailResponse oResponse = await oFileMonitorService.GetDetailAsync(
+                sId,
+                bForceRefresh,
+                oContext.RequestAborted);
+            await WriteJsonAsync(oContext, oResponse, DashboardJsonContext.Default.FileMonitorDetailResponse);
+        });
+
+        oApp.MapGet("/api/devices", async oContext =>
+        {
+            bool bForceRefresh = string.Equals(oContext.Request.Query["refresh"].ToString(), "1", StringComparison.Ordinal);
+            DeviceListResponse oResponse = await oDeviceService.GetAsync(bForceRefresh, oContext.RequestAborted);
+            await WriteJsonAsync(oContext, oResponse, DashboardJsonContext.Default.DeviceListResponse);
+        });
+
+        oApp.MapGet("/api/disks/usage", async oContext =>
+        {
+            if (!oAdminAuthService.IsAdmin(oContext))
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status403Forbidden, "占用分析需要管理员模式");
+                return;
+            }
+
+            string sPath = oContext.Request.Query["path"].ToString();
+            if (string.IsNullOrWhiteSpace(sPath))
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, "缺少目录路径");
+                return;
+            }
+
+            bool bForceRefresh = string.Equals(oContext.Request.Query["refresh"].ToString(), "1", StringComparison.Ordinal);
+            DiskUsageSnapshot oResponse = await oDiskUsageService.GetAsync(
+                sPath,
+                bForceRefresh,
+                oContext.RequestAborted);
+            await WriteJsonAsync(oContext, oResponse, DashboardJsonContext.Default.DiskUsageSnapshot);
         });
     }
 
