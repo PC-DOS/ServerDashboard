@@ -34,6 +34,9 @@
   - 管理员可新增/删除监控对象；配置持久化到 `Data/file-monitors.json`，详情显示命中行。
 - **设备管理**
   - 列出 Windows PnP 设备或 Linux sysfs 设备名称、类别、总线路径和状态；缓存 1 小时，可手动刷新。
+  - 支持列表/树状两种视图，树状视图按设备父子关系展开；支持按名称、类别、总线路径过滤。
+  - Linux 优先使用 `lspci`、`lsusb` 和 sysfs 产品信息生成可读名称；Windows 使用 PnP 描述和 `pnputil` 父级关系。
+  - `lspci` 名称只应用到 PCI 设备本身，USB/SCSI/block 子设备读取 `device/model` 等属性，避免磁盘被显示成 USB/SATA/阵列控制器。
 - **管理员模式**
   - 左下角输入管理员密码进入；会话保存在 HttpOnly Cookie 中，默认 8 小时有效。
   - 可隐藏仅管理员可见的运维工具；重载工具与磁盘操作需要管理员会话。
@@ -61,6 +64,7 @@
 | Linux 运行库 | glibc 2.31+（Ubuntu 22.04/24.04 均满足） |
 | 磁盘管理依赖 | util-linux（提供 `lsblk`、`mount`，Ubuntu 默认安装） |
 | 进程/网络依赖 | Windows PowerShell（系统自带）；Linux `ss`（iproute2，Ubuntu 默认安装） |
+| 设备名称可选依赖 | Linux：`lspci`（pciutils）、`lsusb`（usbutils）；缺失时回退到 sysfs 信息 |
 | SMART 可选依赖 | Linux：`smartmontools`（`smartctl`）；Windows：PowerShell Storage 模块（系统自带） |
 | GPU 可选依赖 | NVIDIA 驱动自带的 `nvidia-smi`；Linux AMD 使用内核 amdgpu sysfs；`lspci`（pciutils）可选，用于完善 GPU 名称 |
 | CPU 温度 | Linux 通过 hwmon/thermal zone；Windows 通过 ACPI/WMI 尽力读取，部分服务器/虚拟机不暴露该传感器 |
@@ -505,7 +509,8 @@ Release/                            # 构建产物
 
 已知限制：
 
-- 本次构建环境为 Windows，Linux 版本已成功交叉编译并生成自包含单文件，但**未在真实 Ubuntu 主机上做运行验证**。首次部署建议执行 `./start-dashboard.sh --check`，再以 `--install-deps` 安装 util-linux、pciutils 与 smartmontools。Linux 专用代码路径包括 `/proc`、`/sys`、`lsblk`、`ss`、`smartctl`、`mount` 与 systemd 单元。
+- 本次构建环境为 Windows，Linux 版本已成功交叉编译并生成自包含单文件，但**未在真实 Ubuntu 主机上做运行验证**。首次部署建议执行 `./start-dashboard.sh --check`，再以 `--install-deps` 安装 util-linux、pciutils、usbutils 与 smartmontools。Linux 专用代码路径包括 `/proc`、`/sys`、`lsblk`、`lspci`、`lsusb`、`ss`、`smartctl`、`mount` 与 systemd 单元。
+- 设备可读名称在 Linux 上依赖 `lspci`/`lsusb` 与 sysfs 产品信息；缺少 pciutils/usbutils 时会退回为 PCI/USB ID，设备树仍可显示。
 - 进程 CPU 百分比通过相邻两次采样差值计算，首次打开页面时可能显示 0 或较低值，刷新后稳定；进程/连接/设备列表均受系统权限与命令可用性影响。
 - 文件监控按行读取文本文件，最多扫描 500,000 行并保留前 500 行命中详情；超过 50 MB 的文件会标记为可能截断，不适合作为二进制文件检查工具。
 - 磁盘占用分析会对目录递归求和，根目录首次扫描可能持续较长时间；扫描在后台进行并缓存 1 小时，关键系统目录/伪文件系统会被跳过。

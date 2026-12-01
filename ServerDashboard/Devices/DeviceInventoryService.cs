@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using ServerDashboard.Logging;
 using ServerDashboard.Services;
 
@@ -10,6 +11,7 @@ public sealed class DeviceInfo
     public string Name { get; set; } = string.Empty;
     public string Class { get; set; } = string.Empty;
     public string BusPath { get; set; } = string.Empty;
+    public string ParentBusPath { get; set; } = string.Empty;
     public string Status { get; set; } = string.Empty;
 }
 
@@ -54,7 +56,7 @@ public sealed class DeviceInventoryService
 
             DeviceListResponse oResponse = OperatingSystem.IsWindows()
                 ? await CollectWindowsAsync(oCancellationToken).ConfigureAwait(false)
-                : await Task.Run(CollectLinux, oCancellationToken).ConfigureAwait(false);
+                : await CollectLinuxAsync(oCancellationToken).ConfigureAwait(false);
 
             oCached = oResponse;
             tsCachedAt = DateTimeOffset.UtcNow;
@@ -132,6 +134,8 @@ if ($pnp) {
                 }
             }
 
+            await ApplyWindowsParentsAsync(lstDevices, oCancellationToken).ConfigureAwait(false);
+
             lstDevices = lstDevices
                 .OrderBy(o => o.Class, StringComparer.OrdinalIgnoreCase)
                 .ThenBy(o => o.Name, StringComparer.OrdinalIgnoreCase)
@@ -156,11 +160,64 @@ if ($pnp) {
         }
     }
 
-    private DeviceListResponse CollectLinux()
+    private async Task ApplyWindowsParentsAsync(List<DeviceInfo> lstDevices, CancellationToken oCancellationToken)
+    {
+        try
+        {
+            using CancellationTokenSource oCts = CancellationTokenSource.CreateLinkedTokenSource(oCancellationToken);
+            oCts.CancelAfter(TimeSpan.FromSeconds(8));
+            CommandResult oResult = await oCommandRunner.RunDirectLargeAsync(
+                "pnputil.exe",
+                new[] { "/enum-devices", "/relations", "/connected" },
+                oCts.Token).ConfigureAwait(false);
+            if (!oResult.Success || string.IsNullOrWhiteSpace(oResult.Output))
+            {
+                return;
+            }
+
+            Dictionary<string, string> dictParents = new(StringComparer.OrdinalIgnoreCase);
+            string? sCurrent = null;
+            foreach (string sLine in oResult.Output.Split('\n'))
+            {
+                string sTrimmed = sLine.Trim();
+                if (sTrimmed.StartsWith("Instance ID:", StringComparison.OrdinalIgnoreCase))
+                {
+                    sCurrent = sTrimmed["Instance ID:".Length..].Trim();
+                }
+                else if (sCurrent != null && sTrimmed.StartsWith("Parent:", StringComparison.OrdinalIgnoreCase))
+                {
+                    string sParent = sTrimmed["Parent:".Length..].Trim();
+                    if (!string.IsNullOrWhiteSpace(sParent))
+                    {
+                        dictParents[sCurrent] = sParent;
+                    }
+                }
+            }
+
+            foreach (DeviceInfo oDevice in lstDevices)
+            {
+                if (dictParents.TryGetValue(oDevice.BusPath, out string? sParent))
+                {
+                    oDevice.ParentBusPath = sParent;
+                }
+            }
+        }
+        catch (Exception oException)
+        {
+            oLogger.Info($"pnputil 设备父级关系不可用：{oException.Message}");
+        }
+    }
+
+    private async Task<DeviceListResponse> CollectLinuxAsync(CancellationToken oCancellationToken)
     {
         List<DeviceInfo> lstDevices = new();
         try
         {
+            Task<Dictionary<string, PciDeviceName>> oPciTask = ReadPciNamesAsync(oCancellationToken);
+            Task<Dictionary<string, string>> oUsbTask = ReadUsbNamesAsync(oCancellationToken);
+            Dictionary<string, PciDeviceName> dictPci = await oPciTask.ConfigureAwait(false);
+            Dictionary<string, string> dictUsb = await oUsbTask.ConfigureAwait(false);
+
             foreach (string sBusDirectory in Directory.EnumerateDirectories("/sys/bus"))
             {
                 string sBus = Path.GetFileName(sBusDirectory);
@@ -190,19 +247,58 @@ if ($pnp) {
                             sDeviceDirectory = oTarget.FullName;
                         }
 
-                        string sName = ReadFirstNonEmpty(
+                        string sPciAddress = sBus.Equals("pci", StringComparison.OrdinalIgnoreCase)
+                            ? FindPciAddress(sDeviceDirectory)
+                            : string.Empty;
+                        dictPci.TryGetValue(sPciAddress, out PciDeviceName? oPci);
+                        string sUsbKey = sBus.Equals("usb", StringComparison.OrdinalIgnoreCase)
+                            ? ReadUsbKey(sDeviceDirectory)
+                            : string.Empty;
+                        dictUsb.TryGetValue(sUsbKey, out string? sUsbName);
+
+                        string sProduct = ReadFirstNonEmpty(
                             Path.Combine(sDeviceDirectory, "product"),
                             Path.Combine(sDeviceDirectory, "manufacturer"),
-                            Path.Combine(sDeviceDirectory, "interface"));
+                            Path.Combine(sDeviceDirectory, "interface"),
+                            Path.Combine(sDeviceDirectory, "device", "model"),
+                            Path.Combine(sDeviceDirectory, "device", "product"),
+                            Path.Combine(sDeviceDirectory, "device", "name"),
+                            Path.Combine(sDeviceDirectory, "model"),
+                            Path.Combine(sDeviceDirectory, "name"));
+                        string sVendorId = ReadFirstNonEmpty(Path.Combine(sDeviceDirectory, "idVendor"));
+                        string sProductId = ReadFirstNonEmpty(Path.Combine(sDeviceDirectory, "idProduct"));
+                        string sUeventProduct = ReadUeventValue(Path.Combine(sDeviceDirectory, "uevent"), "PRODUCT") ?? string.Empty;
+                        string sPciId = ReadUeventValue(Path.Combine(sDeviceDirectory, "uevent"), "PCI_ID") ?? string.Empty;
+                        string sDevType = ReadUeventValue(Path.Combine(sDeviceDirectory, "uevent"), "DEVTYPE") ?? string.Empty;
+                        string sDriver = ReadUeventValue(Path.Combine(sDeviceDirectory, "uevent"), "DRIVER") ?? string.Empty;
+                        string sSubsystem = ReadSubsystem(sDeviceDirectory);
+
+                        string sName = oPci?.Name
+                                       ?? sUsbName
+                                       ?? sProduct;
                         if (string.IsNullOrWhiteSpace(sName))
                         {
-                            sName = ReadUeventValue(Path.Combine(sDeviceDirectory, "uevent"), "PRODUCT")
-                                   ?? ReadUeventValue(Path.Combine(sDeviceDirectory, "uevent"), "DRIVER")
-                                   ?? Path.GetFileName(sDeviceDirectory);
+                            sName = !string.IsNullOrWhiteSpace(sPciId)
+                                ? $"{sBus} {sPciId}"
+                                : !string.IsNullOrWhiteSpace(sVendorId)
+                                    ? $"{sBus} {sVendorId}:{sProductId}"
+                                    : !string.IsNullOrWhiteSpace(sUeventProduct)
+                                        ? $"{sBus} {sUeventProduct}"
+                                        : $"{sBus} {Path.GetFileName(sDeviceDirectory)}";
                         }
 
-                        string sClass = ReadUeventValue(Path.Combine(sDeviceDirectory, "uevent"), "DEVTYPE")
-                                        ?? Path.GetFileName(sBusDirectory);
+                        if (!string.IsNullOrWhiteSpace(sDriver) &&
+                            sName.Equals(sDriver, StringComparison.OrdinalIgnoreCase))
+                        {
+                            string sDescriptor = !string.IsNullOrWhiteSpace(sPciId) ? sPciId : sDriver;
+                            sName = $"{sBus} {sDescriptor}".Trim();
+                        }
+
+                        string sClass = oPci?.Class
+                                        ?? (!string.IsNullOrWhiteSpace(sDevType)
+                                            ? sDevType
+                                            : !string.IsNullOrWhiteSpace(sSubsystem) ? sSubsystem : sBus);
+
                         lstDevices.Add(new DeviceInfo
                         {
                             Name = sName,
@@ -216,6 +312,26 @@ if ($pnp) {
                         // ignored
                     }
                 }
+            }
+
+            HashSet<string> setPaths = lstDevices
+                .Select(o => o.BusPath)
+                .Where(o => !string.IsNullOrWhiteSpace(o))
+                .ToHashSet(StringComparer.Ordinal);
+            lstDevices = lstDevices
+                .GroupBy(o => o.BusPath, StringComparer.Ordinal)
+                .Select(group => group.First())
+                .ToList();
+
+            foreach (DeviceInfo oDevice in lstDevices)
+            {
+                string? sParent = Path.GetDirectoryName(oDevice.BusPath);
+                while (!string.IsNullOrWhiteSpace(sParent) && !setPaths.Contains(sParent))
+                {
+                    sParent = Path.GetDirectoryName(sParent);
+                }
+
+                oDevice.ParentBusPath = sParent ?? string.Empty;
             }
 
             lstDevices = lstDevices
@@ -237,6 +353,143 @@ if ($pnp) {
             return EmptyResponse("读取 Linux 设备列表失败");
         }
     }
+
+    private async Task<Dictionary<string, PciDeviceName>> ReadPciNamesAsync(CancellationToken oCancellationToken)
+    {
+        Dictionary<string, PciDeviceName> dict = new(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using CancellationTokenSource oCts = CancellationTokenSource.CreateLinkedTokenSource(oCancellationToken);
+            oCts.CancelAfter(TimeSpan.FromSeconds(8));
+            CommandResult oResult = await oCommandRunner.RunDirectAsync(
+                "lspci",
+                new[] { "-D" },
+                oCts.Token).ConfigureAwait(false);
+            if (!oResult.Success || string.IsNullOrWhiteSpace(oResult.Output))
+            {
+                return dict;
+            }
+
+            foreach (string sLine in oResult.Output.Split('\n'))
+            {
+                string sTrimmed = sLine.Trim();
+                int iSpace = sTrimmed.IndexOf(' ');
+                if (iSpace <= 0)
+                {
+                    continue;
+                }
+
+                string sAddress = sTrimmed[..iSpace];
+                string sRest = sTrimmed[(iSpace + 1)..];
+                int iColon = sRest.IndexOf(": ", StringComparison.Ordinal);
+                if (iColon <= 0)
+                {
+                    continue;
+                }
+
+                dict[sAddress] = new PciDeviceName(
+                    sRest[(iColon + 2)..].Trim(),
+                    sRest[..iColon].Trim());
+            }
+        }
+        catch (Exception oException)
+        {
+            oLogger.Info($"lspci 不可用，将使用 sysfs 信息：{oException.Message}");
+        }
+
+        return dict;
+    }
+
+    private async Task<Dictionary<string, string>> ReadUsbNamesAsync(CancellationToken oCancellationToken)
+    {
+        Dictionary<string, string> dict = new(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using CancellationTokenSource oCts = CancellationTokenSource.CreateLinkedTokenSource(oCancellationToken);
+            oCts.CancelAfter(TimeSpan.FromSeconds(8));
+            CommandResult oResult = await oCommandRunner.RunDirectAsync(
+                "lsusb",
+                Array.Empty<string>(),
+                oCts.Token).ConfigureAwait(false);
+            if (!oResult.Success || string.IsNullOrWhiteSpace(oResult.Output))
+            {
+                return dict;
+            }
+
+            foreach (string sLine in oResult.Output.Split('\n'))
+            {
+                Match oMatch = Regex.Match(
+                    sLine,
+                    @"^Bus\s+(\d+)\s+Device\s+(\d+):\s+ID\s+[0-9a-fA-F]+:[0-9a-fA-F]+\s*(.*)$",
+                    RegexOptions.CultureInvariant);
+                if (!oMatch.Success)
+                {
+                    continue;
+                }
+
+                string sBus = NormalizeUsbNumber(oMatch.Groups[1].Value);
+                string sDevice = NormalizeUsbNumber(oMatch.Groups[2].Value);
+                string sName = oMatch.Groups[3].Value.Trim();
+                if (!string.IsNullOrWhiteSpace(sName))
+                {
+                    dict[$"{sBus}:{sDevice}"] = sName;
+                }
+            }
+        }
+        catch (Exception oException)
+        {
+            oLogger.Info($"lsusb 不可用，将使用 sysfs 信息：{oException.Message}");
+        }
+
+        return dict;
+    }
+
+    private static string ReadUsbKey(string sDeviceDirectory)
+    {
+        string sBus = ReadFirstNonEmpty(Path.Combine(sDeviceDirectory, "busnum"));
+        string sDevice = ReadFirstNonEmpty(Path.Combine(sDeviceDirectory, "devnum"));
+        return string.IsNullOrWhiteSpace(sBus) || string.IsNullOrWhiteSpace(sDevice)
+            ? string.Empty
+            : $"{NormalizeUsbNumber(sBus)}:{NormalizeUsbNumber(sDevice)}";
+    }
+
+    private static string NormalizeUsbNumber(string sValue)
+    {
+        return int.TryParse(sValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out int iValue)
+            ? iValue.ToString("D3", CultureInfo.InvariantCulture)
+            : sValue;
+    }
+
+    private static string FindPciAddress(string sDeviceDirectory)
+    {
+        string[] arrParts = sDeviceDirectory.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
+        if (arrParts.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        string sLastPart = arrParts[^1];
+        return Regex.IsMatch(sLastPart, @"^[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]$")
+            ? sLastPart
+            : string.Empty;
+    }
+
+    private static string ReadSubsystem(string sDeviceDirectory)
+    {
+        try
+        {
+            FileSystemInfo? oTarget = Directory.ResolveLinkTarget(
+                Path.Combine(sDeviceDirectory, "subsystem"),
+                returnFinalTarget: true);
+            return oTarget?.Name ?? string.Empty;
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    private sealed record PciDeviceName(string Name, string Class);
 
     private static string ReadFirstNonEmpty(params string[] arrPaths)
     {

@@ -61,6 +61,8 @@
         fileInFlight: false,
         devices: null,
         deviceInFlight: false,
+        deviceMode: 'list',
+        deviceFilter: '',
         usagePath: '',
         usageRoot: '',
         usageTimer: null,
@@ -2461,23 +2463,53 @@
         }
 
         const data = state.devices;
-        const devices = data && Array.isArray(data.Devices) ? data.Devices : [];
+        const allDevices = data && Array.isArray(data.Devices) ? data.Devices : [];
+        const filter = state.deviceFilter.toLowerCase();
+        const devices = allDevices.filter((device) => {
+            if (!filter) {
+                return true;
+            }
+
+            return [device.Name, device.Class, device.BusPath, device.Status]
+                .some((value) => String(value ?? '').toLowerCase().includes(filter));
+        });
+
         setText('deviceUpdated', data && data.RefreshedAt ? `更新于 ${formatDateTime(data.RefreshedAt)}` : '—');
         container.innerHTML = '';
-        if (devices.length === 0) {
+
+        const rows = state.deviceMode === 'tree'
+            ? buildDeviceTreeRows(allDevices, devices)
+            : devices.map((device) => ({ device, depth: 0 }));
+
+        if (rows.length === 0) {
             const row = document.createElement('tr');
             const cell = document.createElement('td');
             cell.colSpan = 4;
             cell.style.textAlign = 'center';
             cell.style.color = '#7A8DA0';
-            cell.textContent = '当前没有读取到设备。';
+            cell.textContent = allDevices.length === 0 ? '当前没有读取到设备。' : '没有匹配的设备。';
             row.appendChild(cell);
             container.appendChild(row);
         } else {
-            devices.forEach((device) => {
+            rows.forEach(({ device, depth, isGroup }) => {
                 const row = document.createElement('tr');
+                if (isGroup) {
+                    row.classList.add('device-group-row');
+                }
+                const nameCell = document.createElement('td');
+                if (depth > 0) {
+                    const indent = document.createElement('span');
+                    indent.className = 'process-tree-indent';
+                    indent.textContent = `${'  '.repeat(depth)}└ `;
+                    nameCell.appendChild(indent);
+                }
+                const name = document.createElement(isGroup ? 'strong' : 'span');
+                name.textContent = device.Name || '—';
+                name.title = device.Name || '';
+                nameCell.appendChild(name);
+
                 row.append(
-                    createCell(device.Name || '—'),
+                    nameCell,
                     createCell(device.Class || '—'),
                     createCell(device.BusPath || '—', 'mono table-path'),
                     createCell(device.Status || '—')
@@ -2488,16 +2520,155 @@
 
         const summary = $('deviceSummary');
         if (summary) {
-            const classes = new Set(devices.map((device) => device.Class).filter(Boolean));
+            const classes = new Set(allDevices.map((device) => device.Class).filter(Boolean));
             summary.innerHTML = `
-                <div class="summary-card"><span>设备数量</span><strong>${devices.length}</strong><small>当前已连接</small></div>
+                <div class="summary-card"><span>设备数量</span><strong>${allDevices.length}</strong><small>当前已连接</small></div>
                 <div class="summary-card"><span>设备类别</span><strong>${classes.size}</strong><small>按总线/类别去重</small></div>
-                <div class="summary-card"><span>缓存周期</span><strong>1 小时</strong><small>可手动刷新</small></div>
-                <div class="summary-card"><span>最后更新</span><strong>${data && data.RefreshedAt ? formatTime(data.RefreshedAt) : '—'}</strong><small>${data && data.Note ? escapeHtml(data.Note) : '设备清单'}</small></div>
+                <div class="summary-card"><span>显示模式</span><strong>${state.deviceMode === 'tree' ? '树状' : '列表'}</strong><small>支持名称/类别/路径过滤</small></div>
+                <div class="summary-card"><span>最后更新</span><strong>${data && data.RefreshedAt ? formatTime(data.RefreshedAt) : '—'}</strong><small>${data && data.Note ? escapeHtml(data.Note) : '设备清单缓存 1 小时'}</small></div>
             `;
         }
 
-        setText('deviceNote', data && data.Note ? data.Note : `共 ${devices.length} 个设备；设备清单每小时异步刷新。`);
+        setText('deviceNote', data && data.Note ? data.Note : `共 ${allDevices.length} 个设备；设备清单每小时异步刷新。`);
+    }
+
+    function buildDeviceTreeRows(allDevices, filtered) {
+        const hasParentData = allDevices.some((device) => device.ParentBusPath);
+        if (!hasParentData) {
+            return buildDeviceBusGroups(allDevices, filtered);
+        }
+
+        const map = new Map();
+        allDevices.forEach((device) => {
+            if (device.BusPath) {
+                map.set(device.BusPath, device);
+            }
+        });
+
+        const children = new Map();
+        const roots = [];
+        allDevices.forEach((device) => {
+            const parentPath = findDeviceParentPath(device, map);
+            if (parentPath && map.has(parentPath) && parentPath !== device.BusPath) {
+                if (!children.has(parentPath)) {
+                    children.set(parentPath, []);
+                }
+                children.get(parentPath).push(device);
+            } else {
+                roots.push(device);
+            }
+        });
+
+        const byName = (a, b) => String(a.Name || '').localeCompare(String(b.Name || ''));
+        roots.sort(byName);
+        children.forEach((list) => list.sort(byName));
+
+        const visible = new Set(filtered.map((device) => device.BusPath));
+        const includeAncestors = (device) => {
+            let parentPath = findDeviceParentPath(device, map);
+            const guard = new Set();
+            while (parentPath && map.has(parentPath) && !guard.has(parentPath)) {
+                guard.add(parentPath);
+                visible.add(parentPath);
+                parentPath = findDeviceParentPath(map.get(parentPath), map);
+            }
+        };
+        filtered.forEach(includeAncestors);
+
+        const result = [];
+        const visited = new Set();
+        const walk = (device, depth) => {
+            if (!device.BusPath || visited.has(device.BusPath)) {
+                return;
+            }
+            visited.add(device.BusPath);
+            if (visible.has(device.BusPath)) {
+                result.push({ device, depth });
+            }
+            (children.get(device.BusPath) || []).forEach((child) => walk(child, depth + 1));
+        };
+        roots.forEach((root) => walk(root, 0));
+        allDevices.forEach((device) => {
+            if (device.BusPath && !visited.has(device.BusPath)) {
+                walk(device, 0);
+            }
+        });
+
+        return result;
+    }
+
+    function findDeviceParentPath(device, map) {
+        if (device.ParentBusPath && map.has(device.ParentBusPath)) {
+            return device.ParentBusPath;
+        }
+
+        let path = String(device.BusPath || '');
+        while (path.length > 1) {
+            const slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+            if (slash <= 0) {
+                break;
+            }
+            path = path.slice(0, slash);
+            if (map.has(path)) {
+                return path;
+            }
+        }
+
+        return '';
+    }
+
+    function buildDeviceBusGroups(allDevices, filtered) {
+        const filteredPaths = new Set(filtered.map((device) => device.BusPath));
+        const groups = new Map();
+        allDevices.forEach((device) => {
+            const groupName = deviceBusGroupName(device.BusPath);
+            if (!groups.has(groupName)) {
+                groups.set(groupName, []);
+            }
+            groups.get(groupName).push(device);
+        });
+
+        const result = [];
+        const groupNames = Array.from(groups.keys()).sort((a, b) => a.localeCompare(b));
+        groupNames.forEach((groupName) => {
+            const allGroupDevices = groups.get(groupName);
+            const groupMatches = groupName.toLowerCase().includes(state.deviceFilter.toLowerCase());
+            const children = groupMatches && state.deviceFilter
+                ? allGroupDevices
+                : allGroupDevices.filter((device) => filteredPaths.has(device.BusPath));
+            if (children.length === 0 && !groupMatches) {
+                return;
+            }
+
+            result.push({
+                device: {
+                    Name: `${groupName}（${allGroupDevices.length}）`,
+                    Class: '总线分组',
+                    BusPath: groupName,
+                    Status: '分组'
+                },
+                depth: 0,
+                isGroup: true
+            });
+            children
+                .sort((a, b) => String(a.Name || '').localeCompare(String(b.Name || '')))
+                .forEach((device) => result.push({ device, depth: 1 }));
+        });
+
+        return result;
+    }
+
+    function deviceBusGroupName(busPath) {
+        const path = String(busPath || '');
+        const separator = path.search(/[\\/]/);
+        let name = separator > 0 ? path.slice(0, separator) : (path || '其他设备');
+        if (/^\{[0-9A-Fa-f-]{20,}\}$/.test(name)) {
+            return '软件设备';
+        }
+        if (name.length > 24) {
+            return `${name.slice(0, 20)}…`;
+        }
+        return name;
     }
 
     /* ------------------------------------------------------------ disk usage */
@@ -2969,6 +3140,17 @@
         });
 
         $('deviceRefresh')?.addEventListener('click', () => fetchDevices(true));
+        $('deviceFilter')?.addEventListener('input', (event) => {
+            state.deviceFilter = event.target.value;
+            renderDevices();
+        });
+        $$('#deviceMode button').forEach((button) => {
+            button.addEventListener('click', () => {
+                state.deviceMode = button.dataset.mode === 'tree' ? 'tree' : 'list';
+                $$('#deviceMode button').forEach((item) => item.classList.toggle('is-active', item === button));
+                renderDevices();
+            });
+        });
     }
 
     function wireModals() {

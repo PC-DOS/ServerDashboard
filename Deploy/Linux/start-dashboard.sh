@@ -11,15 +11,15 @@ install_dependencies() {
     fi
 
     if command -v apt-get >/dev/null 2>&1; then
-        echo "[INFO] Installing util-linux (mount/lsblk), pciutils (lspci) and smartmontools (SMART)..."
+        echo "[INFO] Installing util-linux (mount/lsblk), pciutils (lspci), usbutils (lsusb) and smartmontools (SMART)..."
         apt-get update
-        DEBIAN_FRONTEND=noninteractive apt-get install -y util-linux pciutils smartmontools
+        DEBIAN_FRONTEND=noninteractive apt-get install -y util-linux pciutils usbutils smartmontools
     elif command -v dnf >/dev/null 2>&1; then
-        dnf install -y util-linux pciutils smartmontools
+        dnf install -y util-linux pciutils usbutils smartmontools
     elif command -v yum >/dev/null 2>&1; then
-        yum install -y util-linux pciutils smartmontools
+        yum install -y util-linux pciutils usbutils smartmontools
     else
-        echo "[WARN] Unsupported package manager. Please install util-linux, pciutils and smartmontools manually." >&2
+        echo "[WARN] Unsupported package manager. Please install util-linux, pciutils, usbutils and smartmontools manually." >&2
     fi
 
     echo "[INFO] Optional: install the NVIDIA driver package (provides nvidia-smi) for GPU metrics."
@@ -67,6 +67,14 @@ fi
 
 if ! command -v lsblk >/dev/null 2>&1; then
     echo "[WARN] lsblk was not found. Install util-linux for disk management: sudo ./start-dashboard.sh --install-deps" >&2
+fi
+
+if ! command -v lspci >/dev/null 2>&1; then
+    echo "[WARN] lspci was not found; PCI/GPU device names will fall back to IDs. Install pciutils for readable names." >&2
+fi
+
+if ! command -v lsusb >/dev/null 2>&1; then
+    echo "[WARN] lsusb was not found; USB device names will fall back to sysfs IDs. Install usbutils for readable names." >&2
 fi
 
 exec ./ServerDashboard "$@"

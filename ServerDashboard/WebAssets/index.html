@@ -362,6 +362,11 @@
                 <div class="page-head">
                     <p class="page-lead">当前已连接设备及其总线路径；默认缓存 1 小时，可在需要时手动刷新。</p>
                     <div class="page-actions">
+                        <input class="table-filter" id="deviceFilter" type="search" placeholder="过滤名称 / 类别 / 总线路径" autocomplete="off">
+                        <div class="segmented" id="deviceMode">
+                            <button class="is-active" type="button" data-mode="list">列表</button>
+                            <button type="button" data-mode="tree">树状</button>
+                        </div>
                         <span class="updated-at" id="deviceUpdated">—</span>
                         <button class="btn ghost" type="button" id="deviceRefresh">刷新</button>
                     </div>

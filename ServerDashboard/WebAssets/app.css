@@ -2390,6 +2390,16 @@ code {
     accent-color: var(--blue);
 }
 
+.device-group-row td {
+    background: var(--panel);
+    border-top: 1px solid var(--line-strong);
+}
+
+.device-group-row strong {
+    color: var(--blue-deep);
+    font-size: 11.5px;
+}
+
 @media (max-width: 1280px) {
     .host-strip {
         grid-template-columns: repeat(2, minmax(0, 1fr));
