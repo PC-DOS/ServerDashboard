@@ -3020,7 +3020,7 @@
             });
         }
 
-        const summary = $('fileSummary');
+        const summary = $('fileManagerSummary');
         if (summary) {
             const dirs = entries.filter((entry) => entry.IsDirectory).length;
             const files = entries.length - dirs;
@@ -3867,7 +3867,7 @@
             });
         });
 
-        $('fileRefresh')?.addEventListener('click', () => fetchFileManager(state.fileManagerPath));
+        $('fileManagerRefresh')?.addEventListener('click', () => fetchFileManager(state.fileManagerPath));
         $('fileUp')?.addEventListener('click', () => {
             if (state.fileManager?.ParentPath) {
                 fetchFileManager(state.fileManager.ParentPath);
