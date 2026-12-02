@@ -614,13 +614,13 @@
         </div>
         <div class="modal-body">
             <div class="form-grid-2">
-                <label class="field"><span>用户名</span><input id="userName" type="text" maxlength="32" autocomplete="off" spellcheck="false"></label>
+                <label class="field"><span>用户名（编辑时可改名）</span><input id="userName" type="text" maxlength="32" autocomplete="off" spellcheck="false"></label>
                 <label class="field"><span>密码（编辑时可留空）</span><input id="userPassword" type="password" maxlength="128" autocomplete="new-password"></label>
                 <label class="field"><span>确认密码</span><input id="userPasswordConfirm" type="password" maxlength="128" autocomplete="new-password"></label>
                 <label class="field" id="userHomeField"><span>用户目录（仅 Linux）</span><input id="userHome" type="text" placeholder="/media/dataX/newuser" autocomplete="off"></label>
             </div>
             <label class="check-line" id="userSudoField"><input id="userAllowSudo" type="checkbox"> 允许 sudo（Linux）</label>
-            <p class="hint" id="userHint">Linux 会创建与用户名同名的默认组；这里只需选择额外组。Windows 默认加入 Users 组。</p>
+            <p class="hint" id="userHint">Linux 会创建与用户名同名的默认组；这里只需选择额外组。Windows 默认加入 Users 组。编辑时修改用户名只改变登录名（Linux 使用 usermod -l），用户目录和主组不会自动重命名。</p>
             <div class="field"><span>隶属的组（可多选）</span></div>
             <div class="checkbox-list" id="userGroupsList"></div>
         </div>

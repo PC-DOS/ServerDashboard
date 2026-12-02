@@ -111,3 +111,7 @@
 -----
 
 刚刚发现“文件监控”顶部的概览行无法显示了，“fileSummary”div显示为空。
+
+-----
+
+希望在用户管理中增加一个给用户改名的功能，类似在Linux上使用`sudo usermod -l NewName OldName`，谢谢

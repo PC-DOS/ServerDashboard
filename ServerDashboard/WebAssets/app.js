@@ -3342,7 +3342,7 @@
         state.editingUserName = user?.Name || '';
         setText('userModalTitle', user ? `编辑用户：${user.Name}` : '新增用户');
         $('userName').value = user?.Name || '';
-        $('userName').readOnly = Boolean(user);
+        $('userName').readOnly = false;
         $('userPassword').value = '';
         $('userPasswordConfirm').value = '';
         $('userHome').value = user?.HomePath || '';

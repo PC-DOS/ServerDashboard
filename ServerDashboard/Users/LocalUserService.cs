@@ -338,6 +338,28 @@ public sealed class LocalUserService
         }
 
         string sUser = oUser.Name;
+        string sRequestedName = oRequest.UserName.Trim();
+        bool bRenamed = !sUser.Equals(sRequestedName, StringComparison.Ordinal);
+        if (bRenamed)
+        {
+            if (lstPasswd.Any(o => o.Name.Equals(sRequestedName, StringComparison.Ordinal)))
+            {
+                return MutationOutcome.Fail("目标用户名已存在");
+            }
+
+            CommandResult oRename = await oCommandRunner.RunDirectAsync(
+                "usermod",
+                new[] { "-l", sRequestedName, sUser },
+                oCancellationToken).ConfigureAwait(false);
+            if (!oRename.Success)
+            {
+                return MutationOutcome.Fail("修改用户名失败", oRename.Output);
+            }
+
+            sUser = sRequestedName;
+            oUser = ReadPasswd().FirstOrDefault(o => o.Name.Equals(sUser, StringComparison.Ordinal)) ?? oUser;
+        }
+
         if (!string.IsNullOrWhiteSpace(oRequest.Password))
         {
             MutationOutcome oPassword = await SetLinuxPasswordAsync(sUser, oRequest.Password, oCancellationToken).ConfigureAwait(false);
@@ -405,7 +427,7 @@ public sealed class LocalUserService
             }
         }
 
-        return MutationOutcome.Ok("已更新用户");
+        return MutationOutcome.Ok(bRenamed ? $"已更新用户并改名为 {sUser}" : "已更新用户");
     }
 
     private async Task<MutationOutcome> DeleteLinuxUserAsync(string sUserName, bool bRemoveHome, CancellationToken oCancellationToken)
@@ -963,7 +985,13 @@ foreach ($g in @({{sGroups}})) {
 
     private async Task<MutationOutcome> UpdateWindowsUserAsync(string sOriginalName, UserMutationRequest oRequest, CancellationToken oCancellationToken)
     {
-        string sUser = PsLiteral(sOriginalName);
+        string sRequestedName = oRequest.UserName.Trim();
+        bool bRenamed = !sOriginalName.Equals(sRequestedName, StringComparison.OrdinalIgnoreCase);
+        string sOld = PsLiteral(sOriginalName);
+        string sUser = PsLiteral(sRequestedName);
+        string sRenamePart = bRenamed
+            ? $"Rename-LocalUser -Name '{sOld}' -NewName '{sUser}' -ErrorAction Stop"
+            : string.Empty;
         List<string> lstGroups = NormalizeGroups(oRequest.Groups);
         if (lstGroups.Count == 0)
         {
@@ -983,6 +1011,7 @@ Set-LocalUser -Name 'USER' -Password $secure -ErrorAction Stop
 
         string sScript = $$"""
 $ErrorActionPreference = 'Stop'
+{{sRenamePart}}
 {{sPasswordPart}}
 $desired = @({{sGroups}})
 foreach ($g in (Get-LocalGroup)) {
@@ -993,7 +1022,13 @@ foreach ($g in (Get-LocalGroup)) {
     elseif (-not $want -and $has) { Remove-LocalGroupMember -Group $g.Name -Member '{{sUser}}' -ErrorAction SilentlyContinue }
 }
 """;
-        return await RunWindowsMutationAsync(sScript, oRequest.Password, "已更新 Windows 用户", oCancellationToken).ConfigureAwait(false);
+        MutationOutcome oResult = await RunWindowsMutationAsync(sScript, oRequest.Password, "已更新 Windows 用户", oCancellationToken).ConfigureAwait(false);
+        if (oResult.Success && bRenamed)
+        {
+            oResult.Message = $"已更新 Windows 用户并改名为 {sRequestedName}";
+        }
+
+        return oResult;
     }
 
     private async Task<MutationOutcome> DeleteWindowsUserAsync(string sUserName, bool bRemoveHome, CancellationToken oCancellationToken)

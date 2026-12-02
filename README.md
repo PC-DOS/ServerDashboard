@@ -43,7 +43,7 @@
   - `lspci` 名称只应用到 PCI 设备本身，USB/SCSI/block 子设备读取 `device/model` 等属性，避免磁盘被显示成 USB/SATA/阵列控制器。
 - **用户管理（管理员）**
   - 用户视图列出本机用户、隶属组、用户目录、上次登录、sudo 状态；组视图列出全部用户组及成员。
-  - 支持新增/编辑/删除用户：密码与确认密码、附属组、Linux 用户目录、Linux sudo 权限；删除用户保留用户目录。
+  - 支持新增/编辑/删除用户：编辑时可修改登录名（Linux `usermod -l`、Windows `Rename-LocalUser`），支持密码与确认密码、附属组、Linux 用户目录、Linux sudo 权限；删除用户默认保留用户目录，可选择同时删除。
   - 支持新增/编辑/删除用户组：组名、组内成员；Linux 默认创建与用户名同名的组，Windows 默认加入 Users。
   - Linux 使用 `useradd`/`usermod`/`chpasswd`/`userdel`、`groupadd`/`groupmod`/`groupdel`、`chown`/`chmod`；Windows 使用 LocalAccounts PowerShell 模块。
 - **移动端**
