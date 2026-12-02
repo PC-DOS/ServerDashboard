@@ -43,7 +43,9 @@
                 <button class="nav-item" data-page="files" type="button" title="文件监控">文件监控</button>
                 <button class="nav-item" data-page="devices" type="button" title="设备管理">设备管理</button>
                 <button class="nav-item" data-page="userManagement" data-admin-only="1" type="button" title="用户管理" hidden>用户管理</button>
+                <button class="nav-item" data-page="terminal" data-admin-only="1" type="button" title="网页终端" hidden>网页终端</button>
                 <button class="nav-item" data-page="tools" type="button" title="运维工具">运维工具</button>
+                <button class="nav-item" data-page="tasks" data-admin-only="1" type="button" title="任务队列" hidden>任务队列</button>
             </nav>
 
             <div class="sidebar-status">
@@ -279,10 +281,11 @@
             <!-- 文件管理（管理员） -->
             <section class="page" id="page-fileManager" data-admin-only="1" hidden>
                 <div class="page-head">
-                    <p class="page-lead">从根目录浏览文件，查看大小、修改时间、所有者与权限；支持下载、上传、替换和删除。</p>
+                    <p class="page-lead">从根目录浏览文件，查看大小、修改时间、所有者与权限；支持创建目录、批量上传、下载、移动/复制、打包/解包和删除。</p>
                     <div class="page-actions">
                         <select class="select-input" id="fileRoots" aria-label="根目录"></select>
                         <button class="btn ghost" type="button" id="fileManagerRefresh">刷新</button>
+                        <button class="btn ghost" type="button" id="fileMkdirOpen">新建目录</button>
                         <button class="btn primary" type="button" id="fileUploadOpen">上传文件</button>
                     </div>
                 </div>
@@ -290,13 +293,19 @@
                     <button class="btn-mini" type="button" id="fileUp">上一级</button>
                     <input class="table-filter file-path-input" id="filePathInput" type="text" spellcheck="false" autocomplete="off" aria-label="当前目录">
                     <button class="btn-mini" type="button" id="fileGo">前往</button>
+                    <span class="file-selection-info" id="fileSelectionInfo">未选择</span>
+                    <button class="btn-mini" type="button" id="fileMove" disabled>移动</button>
+                    <button class="btn-mini" type="button" id="fileCopy" disabled>复制</button>
+                    <button class="btn-mini" type="button" id="fileArchive" disabled>打包</button>
+                    <button class="btn-mini" type="button" id="fileExtract" disabled>解包</button>
+                    <button class="btn-mini danger" type="button" id="fileDeleteSelected" disabled>删除</button>
                 </div>
                 <div class="summary-grid" id="fileManagerSummary"></div>
                 <article class="panel">
                     <div class="table-wrap">
                         <table class="data-table file-table">
                             <thead>
-                            <tr><th>名称</th><th>类型</th><th>大小</th><th>修改时间</th><th>所有者</th><th>所有组</th><th>权限</th><th class="align-right">操作</th></tr>
+                            <tr><th class="check-cell"><input type="checkbox" id="fileSelectAll" aria-label="全选"></th><th>名称</th><th>类型</th><th>大小</th><th>修改时间</th><th>所有者</th><th>所有组</th><th>权限</th><th class="align-right">操作</th></tr>
                             </thead>
                             <tbody id="fileManagerList"></tbody>
                         </table>
@@ -447,6 +456,27 @@
                 </article>
             </section>
 
+            <!-- 网页终端（管理员） -->
+            <section class="page" id="page-terminal" data-admin-only="1" hidden>
+                <div class="page-head">
+                    <p class="page-lead">通过浏览器与当前宿主机的命令行交互；终端进程以看板服务权限运行。</p>
+                    <span class="chip" id="terminalStatusChip">未连接</span>
+                </div>
+                <article class="panel terminal-panel">
+                    <div class="terminal-toolbar">
+                        <span class="terminal-connection"><i id="terminalDot"></i><span id="terminalStatus">正在连接…</span></span>
+                        <button class="btn-mini" type="button" id="terminalReconnect">重新连接</button>
+                        <button class="btn-mini" type="button" id="terminalClear">清空输出</button>
+                    </div>
+                    <pre class="terminal-output" id="terminalOutput" tabindex="0"></pre>
+                    <div class="terminal-input-row">
+                        <span class="terminal-prompt">$</span>
+                        <input id="terminalInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="输入命令后按 Enter" aria-label="终端命令">
+                    </div>
+                    <p class="panel-footnote">终端拥有看板进程的系统权限；管理员会话失效后连接会被关闭。非交互命令环境不支持完整 TTY 程序。</p>
+                </article>
+            </section>
+
             <!-- 运维工具 -->
             <section class="page" id="page-tools" hidden>
                 <div class="page-head">
@@ -459,6 +489,30 @@
                     <h3>尚未配置运维工具</h3>
                     <p>在 <code>Config.cfg</code> 的 <code>MaintenanceTools</code> 中添加工具后，配置重载或重启即可显示。</p>
                 </div>
+            </section>
+
+            <!-- 任务队列（管理员） -->
+            <section class="page" id="page-tasks" data-admin-only="1" hidden>
+                <div class="page-head">
+                    <p class="page-lead">文件上传、复制、移动、打包和解包任务在后台执行，可在此查看进度或取消。</p>
+                    <div class="page-actions">
+                        <span class="updated-at" id="tasksUpdated">—</span>
+                        <button class="btn ghost" type="button" id="tasksRefresh">刷新</button>
+                        <button class="btn ghost" type="button" id="tasksCleanupStaging">清理暂存</button>
+                        <button class="btn ghost" type="button" id="tasksClearCompleted">清除已完成</button>
+                        <button class="btn danger" type="button" id="tasksClearAll">清空队列</button>
+                    </div>
+                </div>
+                <div class="summary-grid" id="taskSummary"></div>
+                <article class="panel">
+                    <div class="table-wrap">
+                        <table class="data-table task-table">
+                            <thead><tr><th>任务</th><th>状态</th><th>进度</th><th>处理量</th><th>消息</th><th class="align-right">操作</th></tr></thead>
+                            <tbody id="taskList"></tbody>
+                        </table>
+                    </div>
+                    <p class="panel-footnote">任务在入队时已完成管理员校验；管理员会话中途失效不会中止已开始的任务。</p>
+                </article>
             </section>
         </main>
         </div>
@@ -543,6 +597,68 @@
     </div>
 </div>
 
+<!-- 新建目录 -->
+<div class="modal-layer" id="fileMkdirModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="fileMkdirTitle">
+        <div class="modal-head">
+            <div class="modal-head-icon modal-head-icon-static">DIR</div>
+            <div class="modal-heading">
+                <span class="eyebrow">NEW DIRECTORY</span>
+                <h3 id="fileMkdirTitle">新建目录</h3>
+            </div>
+            <button class="icon-btn" type="button" id="fileMkdirCloseX" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body">
+            <label class="field"><span>父目录</span><input id="fileMkdirParent" type="text" readonly></label>
+            <label class="field"><span>目录名称</span><input id="fileMkdirName" type="text" maxlength="255" autocomplete="off"></label>
+        </div>
+        <div class="modal-foot">
+            <span class="modal-hint">仅管理员可创建</span>
+            <div class="modal-actions">
+                <button class="btn ghost" type="button" id="fileMkdirCancel">取消</button>
+                <button class="btn primary" type="button" id="fileMkdirSubmit">创建</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 文件操作：移动/复制/打包/解包 -->
+<div class="modal-layer" id="fileOperationModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="fileOperationTitle">
+        <div class="modal-head">
+            <div class="modal-head-icon modal-head-icon-static">OP</div>
+            <div class="modal-heading">
+                <span class="eyebrow">FILE OPERATION</span>
+                <h3 id="fileOperationTitle">文件操作</h3>
+            </div>
+            <button class="icon-btn" type="button" id="fileOperationCloseX" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body">
+            <p class="modal-sub" id="fileOperationSummary">—</p>
+            <label class="field"><span>目标目录</span><input id="fileOperationDestination" type="text" spellcheck="false" autocomplete="off"></label>
+            <div class="form-grid-2" id="fileArchiveFields" hidden>
+                <label class="field"><span>压缩包名称</span><input id="fileArchiveName" type="text" maxlength="255" autocomplete="off"></label>
+                <label class="field"><span>格式</span>
+                    <select class="select-input" id="fileArchiveFormat">
+                        <option value="zip">zip</option>
+                        <option value="tar">tar</option>
+                        <option value="tar.gz">tar.gz</option>
+                    </select>
+                </label>
+            </div>
+            <label class="check-line"><input id="fileOperationOverwrite" type="checkbox"> 允许覆盖同名文件/目录</label>
+            <p class="hint" id="fileOperationHint">操作会进入后台任务队列，可关闭页面后继续执行。</p>
+        </div>
+        <div class="modal-foot">
+            <span class="modal-hint">仅管理员可操作</span>
+            <div class="modal-actions">
+                <button class="btn ghost" type="button" id="fileOperationCancel">取消</button>
+                <button class="btn primary" type="button" id="fileOperationSubmit">加入队列</button>
+            </div>
+        </div>
+    </div>
+</div>
+
 <!-- 文件上传 -->
 <div class="modal-layer" id="fileUploadModal" hidden>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="fileUploadTitle">
@@ -556,7 +672,7 @@
         </div>
         <div class="modal-body">
             <label class="field"><span>目标目录</span><input id="fileUploadPath" type="text" readonly></label>
-            <label class="field"><span>选择文件</span><input id="fileUploadFile" type="file"></label>
+            <label class="field"><span>选择文件（可多选）</span><input id="fileUploadFile" type="file" multiple></label>
             <label class="check-line"><input id="fileUploadOverwrite" type="checkbox"> 同名文件存在时替换</label>
             <p class="hint" id="fileUploadLimitHint">单文件大小受 Config.cfg 的 FileUploadSizeLimitGB 限制。</p>
         </div>

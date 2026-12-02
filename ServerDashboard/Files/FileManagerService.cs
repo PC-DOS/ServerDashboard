@@ -1,4 +1,6 @@
+using System.Formats.Tar;
 using System.Globalization;
+using System.IO.Compression;
 using System.Text.RegularExpressions;
 using ServerDashboard.Logging;
 using ServerDashboard.Services;
@@ -43,6 +45,42 @@ public sealed class FileDeleteRequest
 {
     public string Path { get; set; } = string.Empty;
     public bool Recursive { get; set; }
+}
+
+public sealed class FileMkdirRequest
+{
+    public string ParentPath { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+}
+
+public sealed class FileOperationRequest
+{
+    public List<string> Paths { get; set; } = new();
+    public string DestinationPath { get; set; } = string.Empty;
+    public bool Overwrite { get; set; }
+}
+
+public sealed class FileArchiveRequest
+{
+    public List<string> Paths { get; set; } = new();
+    public string DestinationPath { get; set; } = string.Empty;
+    public string ArchiveName { get; set; } = string.Empty;
+    public string Format { get; set; } = "zip";
+    public bool Overwrite { get; set; }
+}
+
+public sealed class FileExtractRequest
+{
+    public string Path { get; set; } = string.Empty;
+    public string DestinationPath { get; set; } = string.Empty;
+    public bool Overwrite { get; set; }
+}
+
+public sealed class StagedUploadFile
+{
+    public string TempPath { get; set; } = string.Empty;
+    public string FileName { get; set; } = string.Empty;
+    public long Length { get; set; }
 }
 
 /// <summary>管理员文件管理：根目录浏览、上传/替换、删除、Linux 所有者与权限设置。</summary>
@@ -216,6 +254,777 @@ public sealed class FileManagerService
             }
         }
     }
+
+    public MutationOutcome CreateDirectory(FileMkdirRequest oRequest)
+    {
+        if (!TryNormalizeDirectoryPath(oRequest.ParentPath, out string sParent, out string? sError))
+        {
+            return MutationOutcome.Fail(sError ?? "父目录无效");
+        }
+
+        string sName = (oRequest.Name ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(sName) || sName is "." or ".." ||
+            sName.Contains('/') || sName.Contains('\\') || sName.Contains('\0'))
+        {
+            return MutationOutcome.Fail("目录名无效");
+        }
+
+        string sTarget = Path.Combine(sParent, sName);
+        if (Directory.Exists(sTarget) || File.Exists(sTarget))
+        {
+            return MutationOutcome.Fail("同名文件或目录已存在");
+        }
+
+        try
+        {
+            Directory.CreateDirectory(sTarget);
+            return MutationOutcome.Ok("目录已创建");
+        }
+        catch (Exception oException)
+        {
+            return MutationOutcome.Fail("创建目录失败", oException.Message);
+        }
+    }
+
+    public async Task<string> UploadStagedAsync(
+        IReadOnlyList<StagedUploadFile> lstFiles,
+        string sDirectory,
+        bool bOverwrite,
+        CancellationToken oCancellationToken,
+        IProgress<FileTaskProgress> oProgress)
+    {
+        try
+        {
+            List<(string Source, string Name)> lstSources = lstFiles
+                .Where(o => !string.IsNullOrWhiteSpace(o.TempPath) && File.Exists(o.TempPath))
+                .Select(o => (o.TempPath, o.FileName))
+                .ToList();
+            if (lstSources.Count == 0)
+            {
+                throw new InvalidOperationException("没有可用的上传文件");
+            }
+
+            if (!TryNormalizeDirectoryPath(sDirectory, out string sTargetDirectory, out string? sError))
+            {
+                throw new InvalidOperationException(sError ?? "目标目录无效");
+            }
+
+            string sResult = await CopyNamedEntriesAsync(
+                lstSources,
+                sTargetDirectory,
+                bOverwrite,
+                oCancellationToken,
+                oProgress).ConfigureAwait(false);
+
+            foreach (StagedUploadFile oFile in lstFiles)
+            {
+                try
+                {
+                    if (File.Exists(oFile.TempPath))
+                    {
+                        File.Delete(oFile.TempPath);
+                    }
+                }
+                catch
+                {
+                    // ignored
+                }
+            }
+
+            return sResult.Replace("已复制", "已上传", StringComparison.Ordinal);
+        }
+        finally
+        {
+            CleanupStagingFiles(lstFiles);
+        }
+    }
+
+    public Task<string> CopyAsync(
+        FileOperationRequest oRequest,
+        bool bMove,
+        CancellationToken oCancellationToken,
+        IProgress<FileTaskProgress> oProgress)
+    {
+        return CopyOrMoveAsync(oRequest, bMove, oCancellationToken, oProgress);
+    }
+
+    public async Task<string> ArchiveAsync(
+        FileArchiveRequest oRequest,
+        CancellationToken oCancellationToken,
+        IProgress<FileTaskProgress> oProgress)
+    {
+        if (!TryNormalizeDirectoryPath(oRequest.DestinationPath, out string sDestination, out string? sError))
+        {
+            throw new InvalidOperationException(sError ?? "目标目录无效");
+        }
+
+        List<string> lstSources = NormalizeSourcePaths(oRequest.Paths);
+        if (lstSources.Count == 0)
+        {
+            throw new InvalidOperationException("请选择要打包的文件或目录");
+        }
+
+        string sFormat = NormalizeArchiveFormat(oRequest.Format);
+        string sName = NormalizeArchiveName(oRequest.ArchiveName, sFormat);
+        string sTarget = Path.Combine(sDestination, sName);
+        if ((File.Exists(sTarget) || Directory.Exists(sTarget)) && !oRequest.Overwrite)
+        {
+            throw new InvalidOperationException("目标压缩包已存在");
+        }
+
+        string sTemp = Path.Combine(sDestination, $".dashboard-archive-{Guid.NewGuid():N}.tmp");
+        string sBackup = sTarget + $".dashboard-backup-{Guid.NewGuid():N}";
+        bool bHasBackup = false;
+        try
+        {
+            int iTotal = lstSources.Sum(o => CountItems(o));
+            int iDone = 0;
+            if (sFormat == "zip")
+            {
+                await using FileStream oFile = new(sTemp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, useAsync: true);
+                using ZipArchive oZip = new(oFile, ZipArchiveMode.Create, leaveOpen: true);
+                foreach (string sSource in lstSources)
+                {
+                    await AddZipPathAsync(oZip, sSource, Path.GetFileName(sSource), iTotal, () => iDone, o => iDone = o, oProgress, oCancellationToken).ConfigureAwait(false);
+                }
+            }
+            else
+            {
+                await using FileStream oFile = new(sTemp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, useAsync: true);
+                Stream oArchiveStream = sFormat == "tar.gz"
+                    ? new GZipStream(oFile, CompressionLevel.Fastest, leaveOpen: true)
+                    : oFile;
+                await using (oArchiveStream.ConfigureAwait(false))
+                {
+                    using TarWriter oWriter = new(oArchiveStream, leaveOpen: true);
+                    foreach (string sSource in lstSources)
+                    {
+                        await AddTarPathAsync(oWriter, sSource, Path.GetFileName(sSource), iTotal, () => iDone, o => iDone = o, oProgress, oCancellationToken).ConfigureAwait(false);
+                    }
+                }
+            }
+
+            if (File.Exists(sTarget))
+            {
+                File.Move(sTarget, sBackup);
+                bHasBackup = true;
+            }
+
+            File.Move(sTemp, sTarget);
+            if (bHasBackup)
+            {
+                File.Delete(sBackup);
+            }
+
+            return $"已创建 {sName}";
+        }
+        catch
+        {
+            try
+            {
+                if (File.Exists(sTemp))
+                {
+                    File.Delete(sTemp);
+                }
+
+                if (bHasBackup && File.Exists(sBackup) && !File.Exists(sTarget))
+                {
+                    File.Move(sBackup, sTarget);
+                }
+            }
+            catch
+            {
+                // ignored
+            }
+
+            throw;
+        }
+    }
+
+    public async Task<string> ExtractAsync(
+        FileExtractRequest oRequest,
+        CancellationToken oCancellationToken,
+        IProgress<FileTaskProgress> oProgress)
+    {
+        if (!TryNormalizeExistingPath(oRequest.Path, out string sArchive, out string? sError))
+        {
+            throw new InvalidOperationException(sError ?? "压缩包路径无效");
+        }
+
+        if (Directory.Exists(sArchive))
+        {
+            throw new InvalidOperationException("所选路径是目录，不是压缩包");
+        }
+
+        string sArchiveName = Path.GetFileName(sArchive);
+        string? sFormat = DetectArchiveFormat(sArchiveName);
+        if (sFormat == null)
+        {
+            throw new InvalidOperationException("仅支持 zip、tar、tar.gz、tgz 格式");
+        }
+
+        if (!TryNormalizeDirectoryPath(oRequest.DestinationPath, out string sDestination, out sError, bCreate: true))
+        {
+            throw new InvalidOperationException(sError ?? "目标目录无效");
+        }
+
+        bool bDestinationHasContent = Directory.EnumerateFileSystemEntries(sDestination).Any();
+        if (bDestinationHasContent && !oRequest.Overwrite)
+        {
+            throw new InvalidOperationException("目标目录非空；请选择允许覆盖或选择空目录");
+        }
+
+        string sTemp = Path.Combine(
+            ServerDashboard.AppPaths.DataDirectory,
+            $"extract-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(sTemp);
+        try
+        {
+            if (sFormat == "zip")
+            {
+                using ZipArchive oZip = ZipFile.OpenRead(sArchive);
+                int iTotal = oZip.Entries.Count;
+                int iDone = 0;
+                foreach (ZipArchiveEntry oEntry in oZip.Entries)
+                {
+                    oCancellationToken.ThrowIfCancellationRequested();
+                    string sFull = Path.GetFullPath(Path.Combine(sTemp, oEntry.FullName));
+                    if (!IsSameOrInside(sFull, sTemp, StringComparison.Ordinal))
+                    {
+                        throw new InvalidOperationException("压缩包包含非法路径");
+                    }
+
+                    if (string.IsNullOrEmpty(oEntry.Name))
+                    {
+                        Directory.CreateDirectory(sFull);
+                    }
+                    else
+                    {
+                        Directory.CreateDirectory(Path.GetDirectoryName(sFull)!);
+                        await using Stream oInput = oEntry.Open();
+                        await using FileStream oOutput = new(sFull, FileMode.Create, FileAccess.Write, FileShare.None, 64 * 1024, useAsync: true);
+                        await oInput.CopyToAsync(oOutput, 64 * 1024, oCancellationToken).ConfigureAwait(false);
+                    }
+
+                    iDone++;
+                    ReportProgress(oProgress, iTotal == 0 ? 100 : iDone * 100d / iTotal, null, null, iDone, iTotal, $"解包 {iDone}/{iTotal}");
+                }
+            }
+            else
+            {
+                string sTarFile = sArchive;
+                string? sDecompressed = null;
+                if (sFormat == "tar.gz")
+                {
+                    sDecompressed = Path.Combine(sTemp, "archive.tar");
+                    await using FileStream oInput = File.OpenRead(sArchive);
+                    await using GZipStream oGzip = new(oInput, CompressionMode.Decompress);
+                    await using FileStream oOutput = new(sDecompressed, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, useAsync: true);
+                    await oGzip.CopyToAsync(oOutput, 64 * 1024, oCancellationToken).ConfigureAwait(false);
+                    sTarFile = sDecompressed;
+                }
+
+                string sExtractDir = Path.Combine(sTemp, "content");
+                Directory.CreateDirectory(sExtractDir);
+                using (FileStream oTarStream = File.OpenRead(sTarFile))
+                using (TarReader oTarReader = new(oTarStream, leaveOpen: false))
+                {
+                    TarEntry? oTarEntry;
+                    while ((oTarEntry = oTarReader.GetNextEntry()) != null)
+                    {
+                        if (oTarEntry.EntryType is TarEntryType.SymbolicLink or TarEntryType.HardLink)
+                        {
+                            throw new InvalidOperationException("压缩包包含符号链接，已拒绝解包");
+                        }
+
+                        string sEntryPath = Path.GetFullPath(Path.Combine(sExtractDir, oTarEntry.Name));
+                        if (!IsSameOrInside(sEntryPath, sExtractDir, StringComparison.Ordinal))
+                        {
+                            throw new InvalidOperationException("压缩包包含非法路径");
+                        }
+                    }
+                }
+
+                TarFile.ExtractToDirectory(sTarFile, sExtractDir, overwriteFiles: true);
+                if (sDecompressed != null)
+                {
+                    File.Delete(sDecompressed);
+                }
+
+                ReportProgress(oProgress, 80, null, null, null, null, "正在整理解包内容");
+            }
+
+            string sContentRoot = sFormat == "zip" ? sTemp : Path.Combine(sTemp, "content");
+            await CommitExtractedAsync(sContentRoot, sDestination, oRequest.Overwrite, oCancellationToken).ConfigureAwait(false);
+            return $"已解包到 {sDestination}";
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(sTemp))
+                {
+                    Directory.Delete(sTemp, recursive: true);
+                }
+            }
+            catch
+            {
+                // ignored
+            }
+        }
+    }
+
+
+    private async Task<string> CopyOrMoveAsync(
+        FileOperationRequest oRequest,
+        bool bMove,
+        CancellationToken oCancellationToken,
+        IProgress<FileTaskProgress> oProgress)
+    {
+        if (!TryNormalizeDirectoryPath(oRequest.DestinationPath, out string sDestination, out string? sError))
+        {
+            throw new InvalidOperationException(sError ?? "目标目录无效");
+        }
+
+        List<string> lstSources = NormalizeSourcePaths(oRequest.Paths);
+        if (lstSources.Count == 0)
+        {
+            throw new InvalidOperationException("请选择要操作的文件或目录");
+        }
+
+        foreach (string sSource in lstSources)
+        {
+            if (IsSameOrInside(sDestination, sSource, StringComparison.OrdinalIgnoreCase) &&
+                Directory.Exists(sSource))
+            {
+                throw new InvalidOperationException("目标目录不能位于源目录内部");
+            }
+        }
+
+        List<(string Source, string Name)> lstNamed = lstSources
+            .Select(o => (o, Path.GetFileName(o.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))))
+            .ToList();
+        string sResult = await CopyNamedEntriesAsync(
+            lstNamed,
+            sDestination,
+            oRequest.Overwrite,
+            oCancellationToken,
+            oProgress).ConfigureAwait(false);
+
+        if (bMove)
+        {
+            foreach (string sSource in lstSources)
+            {
+                oCancellationToken.ThrowIfCancellationRequested();
+                if (Directory.Exists(sSource))
+                {
+                    Directory.Delete(sSource, recursive: true);
+                }
+                else if (File.Exists(sSource))
+                {
+                    File.Delete(sSource);
+                }
+            }
+
+            return sResult.Replace("已复制", "已移动", StringComparison.Ordinal);
+        }
+
+        return sResult;
+    }
+
+    private async Task<string> CopyNamedEntriesAsync(
+        IReadOnlyList<(string Source, string Name)> lstSources,
+        string sDestination,
+        bool bOverwrite,
+        CancellationToken oCancellationToken,
+        IProgress<FileTaskProgress> oProgress)
+    {
+        if (lstSources.Count == 0)
+        {
+            throw new InvalidOperationException("没有可操作的文件");
+        }
+
+        HashSet<string> setNames = new(StringComparer.OrdinalIgnoreCase);
+        List<CommitItem> lstCommit = new();
+        long lTotalBytes = 0;
+        int iTotalItems = 0;
+        foreach ((string sSource, string sName) in lstSources)
+        {
+            string sSafeName = Path.GetFileName(sName);
+            if (string.IsNullOrWhiteSpace(sSafeName) || sSafeName is "." or ".." ||
+                sSafeName.Contains('/') || sSafeName.Contains('\\') || sSafeName.Contains('\0'))
+            {
+                throw new InvalidOperationException("目标文件名无效");
+            }
+
+            if (!setNames.Add(sSafeName))
+            {
+                throw new InvalidOperationException($"目标中存在重名项：{sSafeName}");
+            }
+
+            if (!File.Exists(sSource) && !Directory.Exists(sSource))
+            {
+                throw new InvalidOperationException($"源路径不存在：{sSource}");
+            }
+
+            string sTarget = Path.Combine(sDestination, sSafeName);
+            if (string.Equals(Path.GetFullPath(sSource), Path.GetFullPath(sTarget), StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("源路径和目标路径相同");
+            }
+
+            if ((File.Exists(sTarget) || Directory.Exists(sTarget)) && !bOverwrite)
+            {
+                throw new InvalidOperationException($"目标已存在：{sSafeName}");
+            }
+
+            lTotalBytes += EstimateSize(sSource);
+            iTotalItems += CountItems(sSource);
+        }
+
+        long lDoneBytes = 0;
+        int iDoneItems = 0;
+        CopyState oCopyState = new();
+        try
+        {
+            foreach ((string sSource, string sName) in lstSources)
+            {
+                oCancellationToken.ThrowIfCancellationRequested();
+                string sTarget = Path.Combine(sDestination, Path.GetFileName(sName));
+                string sTemp = Path.Combine(sDestination, $".dashboard-op-{Guid.NewGuid():N}");
+                await CopyPathToTempAsync(sSource, sTemp, oCancellationToken, oProgress, () => lTotalBytes, () => iTotalItems, oCopyState).ConfigureAwait(false);
+                lstCommit.Add(new CommitItem(sTemp, sTarget, null));
+            }
+
+            lDoneBytes = oCopyState.DoneBytes;
+            iDoneItems = oCopyState.DoneItems;
+
+            foreach (CommitItem oItem in lstCommit)
+            {
+                if (File.Exists(oItem.Target) || Directory.Exists(oItem.Target))
+                {
+                    string sBackup = oItem.Target + $".dashboard-backup-{Guid.NewGuid():N}";
+                    if (Directory.Exists(oItem.Target))
+                    {
+                        Directory.Move(oItem.Target, sBackup);
+                    }
+                    else
+                    {
+                        File.Move(oItem.Target, sBackup);
+                    }
+
+                    oItem.Backup = sBackup;
+                }
+
+                if (Directory.Exists(oItem.Temp))
+                {
+                    Directory.Move(oItem.Temp, oItem.Target);
+                }
+                else
+                {
+                    File.Move(oItem.Temp, oItem.Target);
+                }
+            }
+
+            foreach (CommitItem oItem in lstCommit)
+            {
+                if (oItem.Backup != null)
+                {
+                    if (Directory.Exists(oItem.Backup))
+                    {
+                        Directory.Delete(oItem.Backup, recursive: true);
+                    }
+                    else if (File.Exists(oItem.Backup))
+                    {
+                        File.Delete(oItem.Backup);
+                    }
+                }
+            }
+
+            ReportProgress(oProgress, 100, lTotalBytes, lTotalBytes, iDoneItems, iTotalItems, "已完成");
+            return $"已复制 {lstCommit.Count} 项";
+        }
+        catch
+        {
+            foreach (CommitItem oItem in lstCommit)
+            {
+                try
+                {
+                    if (Directory.Exists(oItem.Temp))
+                    {
+                        Directory.Delete(oItem.Temp, recursive: true);
+                    }
+                    else if (File.Exists(oItem.Temp))
+                    {
+                        File.Delete(oItem.Temp);
+                    }
+
+                    if (Directory.Exists(oItem.Target) && oItem.Backup == null)
+                    {
+                        Directory.Delete(oItem.Target, recursive: true);
+                    }
+                    else if (File.Exists(oItem.Target) && oItem.Backup == null)
+                    {
+                        File.Delete(oItem.Target);
+                    }
+
+                    if (oItem.Backup != null)
+                    {
+                        if (Directory.Exists(oItem.Target))
+                        {
+                            Directory.Delete(oItem.Target, recursive: true);
+                        }
+                        else if (File.Exists(oItem.Target))
+                        {
+                            File.Delete(oItem.Target);
+                        }
+
+                        if (Directory.Exists(oItem.Backup))
+                        {
+                            Directory.Move(oItem.Backup, oItem.Target);
+                        }
+                        else if (File.Exists(oItem.Backup))
+                        {
+                            File.Move(oItem.Backup, oItem.Target);
+                        }
+                    }
+                }
+                catch
+                {
+                    // ignored
+                }
+            }
+
+            throw;
+        }
+    }
+
+    private async Task CopyPathToTempAsync(
+        string sSource,
+        string sTemp,
+        CancellationToken oCancellationToken,
+        IProgress<FileTaskProgress> oProgress,
+        Func<long> getTotalBytes,
+        Func<int> getTotalItems,
+        CopyState oState)
+    {
+        if (Directory.Exists(sSource))
+        {
+            Directory.CreateDirectory(sTemp);
+            foreach (string sEntry in Directory.EnumerateFileSystemEntries(sSource))
+            {
+                oCancellationToken.ThrowIfCancellationRequested();
+                string sChild = Path.Combine(sTemp, Path.GetFileName(sEntry));
+                await CopyPathToTempAsync(sEntry, sChild, oCancellationToken, oProgress, getTotalBytes, getTotalItems, oState).ConfigureAwait(false);
+            }
+
+            return;
+        }
+
+        if (!File.Exists(sSource))
+        {
+            throw new InvalidOperationException($"源文件不存在：{sSource}");
+        }
+
+        await using FileStream oInput = new(sSource, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, useAsync: true);
+        await using FileStream oOutput = new(sTemp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, useAsync: true);
+        byte[] arrBuffer = new byte[64 * 1024];
+        int iRead;
+        while ((iRead = await oInput.ReadAsync(arrBuffer.AsMemory(0, arrBuffer.Length), oCancellationToken).ConfigureAwait(false)) > 0)
+        {
+            await oOutput.WriteAsync(arrBuffer.AsMemory(0, iRead), oCancellationToken).ConfigureAwait(false);
+            oState.DoneBytes += iRead;
+            ReportProgress(oProgress, null, oState.DoneBytes, getTotalBytes(), oState.DoneItems, getTotalItems(), $"正在复制 {Path.GetFileName(sSource)}");
+        }
+
+        oState.DoneItems++;
+        File.SetLastWriteTimeUtc(sTemp, File.GetLastWriteTimeUtc(sSource));
+    }
+
+    private async Task AddZipPathAsync(
+        ZipArchive oZip,
+        string sSource,
+        string sEntryName,
+        int iTotalItems,
+        Func<int> getDone,
+        Action<int> setDone,
+        IProgress<FileTaskProgress> oProgress,
+        CancellationToken oCancellationToken)
+    {
+        oCancellationToken.ThrowIfCancellationRequested();
+        if (Directory.Exists(sSource))
+        {
+            foreach (string sEntry in Directory.EnumerateFileSystemEntries(sSource))
+            {
+                string sChildName = sEntryName + "/" + Path.GetFileName(sEntry);
+                await AddZipPathAsync(oZip, sEntry, sChildName, iTotalItems, getDone, setDone, oProgress, oCancellationToken).ConfigureAwait(false);
+            }
+
+            return;
+        }
+
+        if (!File.Exists(sSource))
+        {
+            return;
+        }
+
+        ZipArchiveEntry oEntry = oZip.CreateEntry(sEntryName.Replace('\\', '/'), CompressionLevel.Fastest);
+        await using Stream oEntryStream = oEntry.Open();
+        await using FileStream oInput = new(sSource, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, useAsync: true);
+        await oInput.CopyToAsync(oEntryStream, 64 * 1024, oCancellationToken).ConfigureAwait(false);
+        int iDone = getDone() + 1;
+        setDone(iDone);
+        ReportProgress(oProgress, iTotalItems == 0 ? null : iDone * 100d / iTotalItems, null, null, iDone, iTotalItems, $"正在打包 {Path.GetFileName(sSource)}");
+    }
+
+    private async Task AddTarPathAsync(
+        TarWriter oWriter,
+        string sSource,
+        string sEntryName,
+        int iTotalItems,
+        Func<int> getDone,
+        Action<int> setDone,
+        IProgress<FileTaskProgress> oProgress,
+        CancellationToken oCancellationToken)
+    {
+        oCancellationToken.ThrowIfCancellationRequested();
+        if (Directory.Exists(sSource))
+        {
+            oWriter.WriteEntry(new PaxTarEntry(TarEntryType.Directory, sEntryName.Replace('\\', '/')));
+            foreach (string sEntry in Directory.EnumerateFileSystemEntries(sSource))
+            {
+                string sChildName = sEntryName + "/" + Path.GetFileName(sEntry);
+                await AddTarPathAsync(oWriter, sEntry, sChildName, iTotalItems, getDone, setDone, oProgress, oCancellationToken).ConfigureAwait(false);
+            }
+
+            return;
+        }
+
+        if (!File.Exists(sSource))
+        {
+            return;
+        }
+
+        oWriter.WriteEntry(sSource, sEntryName.Replace('\\', '/'));
+        int iDone = getDone() + 1;
+        setDone(iDone);
+        ReportProgress(oProgress, iTotalItems == 0 ? null : iDone * 100d / iTotalItems, null, null, iDone, iTotalItems, $"正在打包 {Path.GetFileName(sSource)}");
+        await Task.CompletedTask;
+    }
+
+    private async Task CommitExtractedAsync(
+        string sContentRoot,
+        string sDestination,
+        bool bOverwrite,
+        CancellationToken oCancellationToken)
+    {
+        if (!Directory.Exists(sDestination))
+        {
+            Directory.CreateDirectory(sDestination);
+        }
+
+        List<CommitItem> lstCommit = new();
+        try
+        {
+            foreach (string sEntry in Directory.EnumerateFileSystemEntries(sContentRoot))
+            {
+                oCancellationToken.ThrowIfCancellationRequested();
+                string sTarget = Path.Combine(sDestination, Path.GetFileName(sEntry));
+                CommitItem oItem = new(sEntry, sTarget, null);
+                if (File.Exists(sTarget) || Directory.Exists(sTarget))
+                {
+                    if (!bOverwrite)
+                    {
+                        throw new InvalidOperationException($"目标已存在：{Path.GetFileName(sTarget)}");
+                    }
+
+                    string sBackup = sTarget + $".dashboard-backup-{Guid.NewGuid():N}";
+                    if (Directory.Exists(sTarget))
+                    {
+                        Directory.Move(sTarget, sBackup);
+                    }
+                    else
+                    {
+                        File.Move(sTarget, sBackup);
+                    }
+
+                    oItem.Backup = sBackup;
+                }
+
+                lstCommit.Add(oItem);
+                if (Directory.Exists(oItem.Temp))
+                {
+                    Directory.Move(oItem.Temp, oItem.Target);
+                }
+                else
+                {
+                    File.Move(oItem.Temp, oItem.Target);
+                }
+            }
+
+            foreach (CommitItem oItem in lstCommit)
+            {
+                if (oItem.Backup != null)
+                {
+                    if (Directory.Exists(oItem.Backup))
+                    {
+                        Directory.Delete(oItem.Backup, recursive: true);
+                    }
+                    else if (File.Exists(oItem.Backup))
+                    {
+                        File.Delete(oItem.Backup);
+                    }
+                }
+            }
+
+            await Task.CompletedTask;
+        }
+        catch
+        {
+            foreach (CommitItem oItem in lstCommit)
+            {
+                try
+                {
+                    if (Directory.Exists(oItem.Target) && oItem.Backup == null)
+                    {
+                        Directory.Delete(oItem.Target, recursive: true);
+                    }
+                    else if (File.Exists(oItem.Target) && oItem.Backup == null)
+                    {
+                        File.Delete(oItem.Target);
+                    }
+
+                    if (oItem.Backup != null)
+                    {
+                        if (Directory.Exists(oItem.Target))
+                        {
+                            Directory.Delete(oItem.Target, recursive: true);
+                        }
+                        else if (File.Exists(oItem.Target))
+                        {
+                            File.Delete(oItem.Target);
+                        }
+
+                        if (Directory.Exists(oItem.Backup))
+                        {
+                            Directory.Move(oItem.Backup, oItem.Target);
+                        }
+                        else if (File.Exists(oItem.Backup))
+                        {
+                            File.Move(oItem.Backup, oItem.Target);
+                        }
+                    }
+                }
+                catch
+                {
+                    // ignored
+                }
+            }
+
+            throw;
+        }
+    }
+
 
     public bool TryGetDownloadFile(
         string? sPath,
@@ -637,6 +1446,265 @@ public sealed class FileManagerService
     private static bool IsSafeUnixName(string sName)
     {
         return Regex.IsMatch(sName, @"^[A-Za-z_][A-Za-z0-9_.-]{0,31}$", RegexOptions.CultureInvariant);
+    }
+
+    private static List<string> NormalizeSourcePaths(IEnumerable<string>? lstPaths)
+    {
+        List<string> lstResult = new();
+        foreach (string sPath in lstPaths ?? Enumerable.Empty<string>())
+        {
+            if (TryNormalizeExistingPathStatic(sPath, out string sFull) && !lstResult.Contains(sFull, StringComparer.OrdinalIgnoreCase))
+            {
+                lstResult.Add(sFull);
+            }
+        }
+
+        return lstResult;
+    }
+
+    private static bool TryNormalizeDirectoryPath(string? sPath, out string sFull, out string? sError, bool bCreate = false)
+    {
+        sFull = string.Empty;
+        sError = null;
+        if (string.IsNullOrWhiteSpace(sPath) || sPath.Contains('\0'))
+        {
+            sError = "缺少目录路径";
+            return false;
+        }
+
+        try
+        {
+            sFull = Path.GetFullPath(sPath.Trim());
+        }
+        catch (Exception oException)
+        {
+            sError = "目录路径无效：" + oException.Message;
+            return false;
+        }
+
+        if (!Directory.Exists(sFull))
+        {
+            if (!bCreate)
+            {
+                sError = "目标目录不存在";
+                return false;
+            }
+
+            try
+            {
+                Directory.CreateDirectory(sFull);
+            }
+            catch (Exception oException)
+            {
+                sError = "无法创建目录：" + oException.Message;
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool TryNormalizeExistingPathStatic(string? sPath, out string sFull)
+    {
+        sFull = string.Empty;
+        if (string.IsNullOrWhiteSpace(sPath) || sPath.Contains('\0'))
+        {
+            return false;
+        }
+
+        try
+        {
+            sFull = Path.GetFullPath(sPath.Trim());
+            return File.Exists(sFull) || Directory.Exists(sFull);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static long EstimateSize(string sPath)
+    {
+        try
+        {
+            if (File.Exists(sPath))
+            {
+                return new FileInfo(sPath).Length;
+            }
+
+            if (!Directory.Exists(sPath))
+            {
+                return 0;
+            }
+
+            long lTotal = 0;
+            foreach (string sEntry in Directory.EnumerateFiles(sPath, "*", new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                IgnoreInaccessible = true,
+                AttributesToSkip = FileAttributes.ReparsePoint
+            }))
+            {
+                try
+                {
+                    lTotal += new FileInfo(sEntry).Length;
+                }
+                catch
+                {
+                    // ignored
+                }
+            }
+
+            return lTotal;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    private static int CountItems(string sPath)
+    {
+        try
+        {
+            if (File.Exists(sPath))
+            {
+                return 1;
+            }
+
+            if (!Directory.Exists(sPath))
+            {
+                return 0;
+            }
+
+            return Directory.EnumerateFiles(sPath, "*", new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                IgnoreInaccessible = true,
+                AttributesToSkip = FileAttributes.ReparsePoint
+            }).Count();
+        }
+        catch
+        {
+            return 1;
+        }
+    }
+
+    private static string NormalizeArchiveFormat(string? sFormat)
+    {
+        string sValue = (sFormat ?? string.Empty).Trim().ToLowerInvariant();
+        return sValue switch
+        {
+            "tar" => "tar",
+            "tar.gz" or "tgz" => "tar.gz",
+            _ => "zip"
+        };
+    }
+
+    private static string NormalizeArchiveName(string? sName, string sFormat)
+    {
+        string sValue = Path.GetFileName((sName ?? string.Empty).Trim());
+        if (string.IsNullOrWhiteSpace(sValue) || sValue is "." or ".." ||
+            sValue.Contains('/') || sValue.Contains('\\') || sValue.Contains('\0'))
+        {
+            sValue = $"archive-{DateTime.Now:yyyyMMdd-HHmmss}";
+        }
+
+        if (sFormat == "zip" && !sValue.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+        {
+            sValue += ".zip";
+        }
+        else if (sFormat == "tar" && !sValue.EndsWith(".tar", StringComparison.OrdinalIgnoreCase))
+        {
+            sValue += ".tar";
+        }
+        else if (sFormat == "tar.gz" &&
+                 !sValue.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase) &&
+                 !sValue.EndsWith(".tgz", StringComparison.OrdinalIgnoreCase))
+        {
+            sValue += ".tar.gz";
+        }
+
+        return sValue;
+    }
+
+    private static string? DetectArchiveFormat(string sName)
+    {
+        if (sName.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase) ||
+            sName.EndsWith(".tgz", StringComparison.OrdinalIgnoreCase))
+        {
+            return "tar.gz";
+        }
+
+        if (sName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+        {
+            return "zip";
+        }
+
+        if (sName.EndsWith(".tar", StringComparison.OrdinalIgnoreCase))
+        {
+            return "tar";
+        }
+
+        return null;
+    }
+
+    private static void ReportProgress(
+        IProgress<FileTaskProgress> oProgress,
+        double? dProgress,
+        long? lBytesDone,
+        long? lBytesTotal,
+        int? iItemsDone,
+        int? iItemsTotal,
+        string? sMessage)
+    {
+        oProgress.Report(new FileTaskProgress
+        {
+            Progress = dProgress,
+            BytesDone = lBytesDone,
+            BytesTotal = lBytesTotal,
+            ItemsDone = iItemsDone,
+            ItemsTotal = iItemsTotal,
+            Message = sMessage
+        });
+    }
+
+    private static void CleanupStagingFiles(IEnumerable<StagedUploadFile> lstFiles)
+    {
+        foreach (StagedUploadFile oFile in lstFiles)
+        {
+            try
+            {
+                if (File.Exists(oFile.TempPath))
+                {
+                    File.Delete(oFile.TempPath);
+                }
+            }
+            catch
+            {
+                // ignored
+            }
+        }
+    }
+
+    private sealed class CopyState
+    {
+        public long DoneBytes { get; set; }
+        public int DoneItems { get; set; }
+    }
+
+    private sealed class CommitItem
+    {
+        public CommitItem(string sTemp, string sTarget, string? sBackup)
+        {
+            Temp = sTemp;
+            Target = sTarget;
+            Backup = sBackup;
+        }
+
+        public string Temp { get; }
+        public string Target { get; }
+        public string? Backup { get; set; }
     }
 
     private sealed record LinuxAttributes(string Owner, string Group, string Mode);

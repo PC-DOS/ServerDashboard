@@ -16,6 +16,7 @@ using ServerDashboard.Processes;
 using ServerDashboard.Security;
 using ServerDashboard.Services;
 using ServerDashboard.State;
+using ServerDashboard.Terminal;
 using ServerDashboard.Users;
 using ServerDashboard.Web;
 
@@ -113,6 +114,8 @@ oBuilder.Services.AddSingleton<FileMonitorService>();
 oBuilder.Services.AddSingleton<DeviceInventoryService>();
 oBuilder.Services.AddSingleton<LocalUserService>();
 oBuilder.Services.AddSingleton<FileManagerService>();
+oBuilder.Services.AddSingleton<FileTaskQueueService>();
+oBuilder.Services.AddSingleton<WebTerminalService>();
 oBuilder.Services.AddSingleton<IconProvider>(_ => new IconProvider(AppPaths.IconsDirectory, AppPaths.FavIconsDirectory));
 oBuilder.Services.AddSingleton<WebAssets>();
 oBuilder.Services.AddSingleton<MetricsSampler>();
@@ -121,6 +124,11 @@ oBuilder.Services.AddHostedService<RetentionService>();
 oBuilder.Services.AddHostedService<DiskUsageWarmupService>();
 
 WebApplication oApp = oBuilder.Build();
+
+oApp.UseWebSockets(new WebSocketOptions
+{
+    KeepAliveInterval = TimeSpan.FromSeconds(20)
+});
 
 oApp.Use(async (oContext, oNext) =>
 {

@@ -13,7 +13,9 @@
         files: { title: '文件监控', label: '文件监控' },
         devices: { title: '设备管理', label: '设备管理' },
         userManagement: { title: '用户管理', label: '用户管理', admin: true },
-        tools: { title: '运维工具', label: '运维工具' }
+        terminal: { title: '网页终端', label: '网页终端', admin: true },
+        tools: { title: '运维工具', label: '运维工具' },
+        tasks: { title: '任务队列', label: '任务队列', admin: true }
     };
 
     const RANGE_LABELS = {
@@ -72,6 +74,16 @@
         fileManagerRoots: [],
         fileUploadTarget: '',
         filePermissionTarget: '',
+        fileSelected: new Set(),
+        fileOperationMode: '',
+        fileOperationPaths: [],
+        tasks: null,
+        taskInFlight: false,
+        taskTimer: null,
+        terminalSocket: null,
+        terminalConnected: false,
+        terminalHistory: [],
+        terminalHistoryIndex: 0,
         userManagement: null,
         userManagementInFlight: false,
         userViewMode: 'users',
@@ -179,6 +191,16 @@
         }
 
         return `${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+    }
+
+    function formatFileDateTime(value) {
+        const date = value instanceof Date ? value : new Date(value);
+        if (Number.isNaN(date.getTime())) {
+            return '—';
+        }
+
+        return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ` +
+            `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
     }
 
     function formatRange(points) {
@@ -664,6 +686,12 @@
         if (target !== 'network') {
             stopNetworkRefresh();
         }
+        if (target !== 'tasks') {
+            stopTaskPolling();
+        }
+        if (target !== 'terminal') {
+            closeTerminal();
+        }
 
         $$('.page').forEach((section) => {
             section.hidden = section.id !== `page-${target}`;
@@ -702,6 +730,11 @@
             fetchDevices();
         } else if (target === 'userManagement') {
             fetchUserManagement();
+        } else if (target === 'terminal') {
+            connectTerminal();
+        } else if (target === 'tasks') {
+            fetchTasks();
+            startTaskPolling();
         } else if (target === 'tools') {
             renderTools();
             if (state.tools.length === 0) {
@@ -869,8 +902,10 @@
             if (!$('usageModal').hidden) {
                 closeUsageModal();
             }
-            ['userModal', 'userDeleteModal', 'groupModal', 'fileUploadModal', 'filePermissionModal'].forEach((id) => closeModal(id));
+            ['userModal', 'userDeleteModal', 'groupModal', 'fileUploadModal', 'filePermissionModal', 'fileMkdirModal', 'fileOperationModal'].forEach((id) => closeModal(id));
             state.deletingUser = null;
+            stopTaskPolling();
+            closeTerminal();
         }
 
         if (bChanged && bRefresh) {
@@ -2909,6 +2944,9 @@
         state.fileManagerInFlight = true;
         try {
             const target = path || state.fileManagerPath || '';
+            if (target && state.fileManagerPath && target !== state.fileManagerPath) {
+                state.fileSelected.clear();
+            }
             const data = await requestJson(`/api/files${target ? `?path=${encodeURIComponent(target)}` : ''}`);
             state.fileManager = data;
             state.fileManagerPath = data.Path || target;
@@ -2963,7 +3001,7 @@
         if (entries.length === 0) {
             const row = document.createElement('tr');
             const cell = document.createElement('td');
-            cell.colSpan = 8;
+            cell.colSpan = 9;
             cell.style.textAlign = 'center';
             cell.style.color = '#7A8DA0';
             cell.textContent = data ? '目录为空或无法访问。' : '尚未读取文件列表。';
@@ -2972,6 +3010,22 @@
         } else {
             entries.forEach((entry) => {
                 const row = document.createElement('tr');
+                const checkCell = document.createElement('td');
+                checkCell.className = 'check-cell';
+                const checkbox = document.createElement('input');
+                checkbox.type = 'checkbox';
+                checkbox.checked = state.fileSelected.has(entry.FullPath);
+                checkbox.dataset.path = entry.FullPath;
+                checkbox.setAttribute('aria-label', `选择 ${entry.Name}`);
+                checkbox.addEventListener('change', () => {
+                    if (checkbox.checked) {
+                        state.fileSelected.add(entry.FullPath);
+                    } else {
+                        state.fileSelected.delete(entry.FullPath);
+                    }
+                    updateFileSelection(entries);
+                });
+                checkCell.appendChild(checkbox);
                 const nameCell = document.createElement('td');
                 const name = document.createElement(entry.IsDirectory ? 'button' : 'span');
                 name.textContent = entry.Name || '—';
@@ -2983,7 +3037,7 @@
                 nameCell.appendChild(name);
                 const typeCell = createCell(entry.IsDirectory ? '目录' : '文件');
                 const sizeCell = createCell(entry.IsDirectory ? '—' : formatBytes(entry.SizeBytes), 'mono');
-                const modifiedCell = createCell(entry.ModifiedAt ? formatDateTime(entry.ModifiedAt) : '—');
+                const modifiedCell = createCell(entry.ModifiedAt ? formatFileDateTime(entry.ModifiedAt) : '—');
                 const ownerCell = createCell(entry.Owner || '—');
                 const groupCell = createCell(entry.Group || '—');
                 const modeCell = createCell(entry.Mode || '—', 'mono');
@@ -2999,6 +3053,20 @@
                     download.href = `/api/files/download?path=${encodeURIComponent(entry.FullPath)}`;
                     download.setAttribute('download', '');
                     actionBox.appendChild(download);
+
+                    if (isArchiveFile(entry.Name)) {
+                        const extract = document.createElement('button');
+                        extract.type = 'button';
+                        extract.className = 'btn-mini';
+                        extract.textContent = '解包';
+                        extract.addEventListener('click', () => {
+                            state.fileSelected.clear();
+                            state.fileSelected.add(entry.FullPath);
+                            updateFileSelection(entries);
+                            openFileOperationModal('extract');
+                        });
+                        actionBox.appendChild(extract);
+                    }
                 }
                 if (data && data.IsLinux) {
                     const permissionButton = document.createElement('button');
@@ -3015,10 +3083,12 @@
                 deleteButton.addEventListener('click', () => deleteFileEntry(entry));
                 actionBox.appendChild(deleteButton);
                 actions.appendChild(actionBox);
-                row.append(nameCell, typeCell, sizeCell, modifiedCell, ownerCell, groupCell, modeCell, actions);
+                row.append(checkCell, nameCell, typeCell, sizeCell, modifiedCell, ownerCell, groupCell, modeCell, actions);
                 container.appendChild(row);
             });
         }
+
+        updateFileSelection(entries);
 
         const summary = $('fileManagerSummary');
         if (summary) {
@@ -3037,6 +3107,158 @@
             up.disabled = !data || !data.ParentPath;
         }
         setText('fileManagerNote', data?.Note || (data ? `当前目录：${data.Path}` : '—'));
+    }
+
+    function isArchiveFile(name) {
+        const value = String(name || '').toLowerCase();
+        return value.endsWith('.zip') || value.endsWith('.tar') || value.endsWith('.tar.gz') || value.endsWith('.tgz');
+    }
+
+    function updateFileSelection(entries = null) {
+        const selection = state.fileSelected;
+        const extractable = selection.size === 1 && isArchiveFile(Array.from(selection)[0]);
+        setText('fileSelectionInfo', selection.size > 0 ? `已选择 ${selection.size} 项` : '未选择');
+        [$('fileMove'), $('fileCopy'), $('fileArchive'), $('fileDeleteSelected')].forEach((button) => {
+            if (button) {
+                button.disabled = selection.size === 0;
+            }
+        });
+        if ($('fileExtract')) {
+            $('fileExtract').disabled = !extractable;
+        }
+        const selectAll = $('fileSelectAll');
+        if (selectAll && entries) {
+            selectAll.checked = entries.length > 0 && entries.every((entry) => selection.has(entry.FullPath));
+        }
+    }
+
+    function openFileMkdirModal() {
+        if (!state.adminMode || !state.fileManagerPath) {
+            return;
+        }
+
+        $('fileMkdirParent').value = state.fileManagerPath;
+        $('fileMkdirName').value = '';
+        openModal('fileMkdirModal');
+    }
+
+    async function submitFileMkdir() {
+        const name = $('fileMkdirName').value.trim();
+        if (!name) {
+            toast('请输入目录名称', 'warning');
+            return;
+        }
+
+        const button = $('fileMkdirSubmit');
+        button.disabled = true;
+        try {
+            const result = await requestJson('/api/files/mkdir', {
+                method: 'POST',
+                body: JSON.stringify({ ParentPath: $('fileMkdirParent').value, Name: name })
+            });
+            toast(result.Message || '目录已创建', 'success');
+            closeModal('fileMkdirModal');
+            fetchFileManager(state.fileManagerPath);
+        } catch (error) {
+            toast(error.message || '创建目录失败', 'error');
+        } finally {
+            button.disabled = false;
+        }
+    }
+
+    function openFileOperationModal(mode, pathsOverride = null) {
+        if (!state.adminMode) {
+            return;
+        }
+
+        const paths = pathsOverride || Array.from(state.fileSelected);
+        if (paths.length === 0) {
+            toast('请先选择文件或目录', 'warning');
+            return;
+        }
+
+        state.fileOperationMode = mode;
+        state.fileOperationPaths = paths;
+        const titles = { copy: '复制所选项目', move: '移动所选项目', archive: '打包所选项目', extract: '解包压缩文件' };
+        setText('fileOperationTitle', titles[mode] || '文件操作');
+        const names = paths.map((path) => path.split(/[\\/]/).pop()).join('、');
+        setText('fileOperationSummary', `${paths.length} 项：${names}`);
+        $('fileOperationDestination').value = state.fileManagerPath || '';
+        $('fileArchiveFields').hidden = mode !== 'archive';
+        $('fileOperationOverwrite').checked = false;
+        const archiveName = $('fileArchiveName');
+        const format = $('fileArchiveFormat');
+        format.value = 'zip';
+        archiveName.value = `archive-${new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14)}.zip`;
+        $('fileOperationHint').textContent = mode === 'extract'
+            ? '压缩包会先解包到临时目录，成功后再移动到目标目录；可在任务队列查看进度或取消。'
+            : '操作会进入后台任务队列，可关闭页面后继续执行；任务入队后不再依赖当前管理员会话。';
+        openModal('fileOperationModal');
+    }
+
+    async function submitFileOperation() {
+        const mode = state.fileOperationMode;
+        const paths = state.fileOperationPaths;
+        if (!mode || paths.length === 0) {
+            return;
+        }
+
+        const destination = $('fileOperationDestination').value.trim();
+        if (!destination) {
+            toast('请输入目标目录', 'warning');
+            return;
+        }
+
+        const button = $('fileOperationSubmit');
+        button.disabled = true;
+        try {
+            let endpoint = `/api/files/${mode}`;
+            let body;
+            if (mode === 'extract') {
+                body = { Path: paths[0], DestinationPath: destination, Overwrite: $('fileOperationOverwrite').checked };
+            } else if (mode === 'archive') {
+                body = {
+                    Paths: paths,
+                    DestinationPath: destination,
+                    ArchiveName: $('fileArchiveName').value.trim(),
+                    Format: $('fileArchiveFormat').value,
+                    Overwrite: $('fileOperationOverwrite').checked
+                };
+            } else {
+                body = { Paths: paths, DestinationPath: destination, Overwrite: $('fileOperationOverwrite').checked };
+            }
+
+            const result = await requestJson(endpoint, { method: 'POST', body: JSON.stringify(body) });
+            toast(`${result.Message || '已加入任务队列'}（任务 ${String(result.Detail || '').slice(0, 8)}）`, 'success');
+            closeModal('fileOperationModal');
+            state.fileSelected.clear();
+            updateFileSelection();
+        } catch (error) {
+            toast(error.message || '加入任务队列失败', 'error');
+        } finally {
+            button.disabled = false;
+        }
+    }
+
+    async function deleteSelectedFiles() {
+        const paths = Array.from(state.fileSelected);
+        if (paths.length === 0 || !window.confirm(`确定删除选中的 ${paths.length} 项吗？\n目录会连同全部内容一起删除，且不可恢复。`)) {
+            return;
+        }
+
+        for (const path of paths) {
+            try {
+                await requestJson('/api/files/delete', {
+                    method: 'POST',
+                    body: JSON.stringify({ Path: path, Recursive: true })
+                });
+            } catch (error) {
+                toast(error.message || `删除失败：${path}`, 'error');
+                break;
+            }
+        }
+        state.fileSelected.clear();
+        fetchFileManager(state.fileManagerPath);
     }
 
     function openFileUploadModal() {
@@ -3066,22 +3288,22 @@
 
     async function submitFileUpload() {
         const fileInput = $('fileUploadFile');
-        const file = fileInput?.files?.[0];
-        if (!file) {
+        const files = Array.from(fileInput?.files || []);
+        if (files.length === 0) {
             toast('请选择要上传的文件', 'warning');
             return;
         }
 
         const button = $('fileUploadSubmit');
         button.disabled = true;
-        button.textContent = '上传中…';
+        button.textContent = '加入队列…';
         const form = new FormData();
         form.append('path', state.fileUploadTarget || state.fileManagerPath);
         form.append('overwrite', $('fileUploadOverwrite').checked ? '1' : '0');
-        form.append('file', file);
+        files.forEach((file) => form.append('file', file));
         try {
             const result = await requestJson('/api/files/upload', { method: 'POST', body: form });
-            toast(result.Message || '文件已上传', 'success');
+            toast(result.Message || '已加入上传任务队列', 'success');
             closeModal('fileUploadModal');
             fetchFileManager(state.fileManagerPath);
         } catch (error) {
@@ -3531,6 +3753,281 @@
 
     /* ------------------------------------------------------------ tools */
 
+    /* ------------------------------------------------------------ web terminal */
+
+    function terminalStatus(text, online) {
+        setText('terminalStatus', text);
+        setText('terminalStatusChip', online ? '已连接' : '未连接');
+        const connection = document.querySelector('.terminal-connection');
+        if (connection) {
+            connection.classList.toggle('is-online', Boolean(online));
+        }
+    }
+
+    function appendTerminal(text) {
+        const output = $('terminalOutput');
+        if (!output) {
+            return;
+        }
+
+        const clean = String(text || '')
+            .replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, '')
+            .replace(/\r/g, '');
+        output.textContent += clean;
+        if (!clean.endsWith('\n')) {
+            output.textContent += '\n';
+        }
+        output.scrollTop = output.scrollHeight;
+    }
+
+    function closeTerminal() {
+        const socket = state.terminalSocket;
+        state.terminalSocket = null;
+        state.terminalConnected = false;
+        if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
+            try {
+                socket.close();
+            } catch {
+                // ignored
+            }
+        }
+        terminalStatus('未连接', false);
+    }
+
+    function connectTerminal() {
+        if (!state.adminMode) {
+            return;
+        }
+
+        closeTerminal();
+        const output = $('terminalOutput');
+        if (output && !output.textContent) {
+            output.textContent = '正在连接宿主机命令行…\n';
+        } else if (output) {
+            output.textContent += '正在重新连接…\n';
+        }
+        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const socket = new WebSocket(`${protocol}//${window.location.host}/ws/terminal`);
+        state.terminalSocket = socket;
+        terminalStatus('正在连接…', false);
+
+        socket.addEventListener('open', () => {
+            state.terminalConnected = true;
+            terminalStatus('已连接', true);
+            $('terminalInput')?.focus();
+        });
+        socket.addEventListener('message', (event) => {
+            appendTerminal(event.data);
+        });
+        socket.addEventListener('error', () => {
+            appendTerminal('[连接错误] 无法建立终端连接。');
+            terminalStatus('连接错误', false);
+        });
+        socket.addEventListener('close', (event) => {
+            state.terminalConnected = false;
+            if (state.terminalSocket === socket) {
+                state.terminalSocket = null;
+            }
+            terminalStatus('已断开', false);
+            if (event.code === 1008) {
+                appendTerminal('[已断开] 管理员会话已失效，请重新登录。');
+            } else {
+                appendTerminal('[连接已关闭]');
+            }
+        });
+    }
+
+    function sendTerminalCommand() {
+        const input = $('terminalInput');
+        const command = input ? input.value : '';
+        if (!state.terminalConnected || !state.terminalSocket) {
+            toast('终端尚未连接', 'warning');
+            return;
+        }
+
+        state.terminalHistory.push(command);
+        state.terminalHistoryIndex = state.terminalHistory.length;
+        appendTerminal(`$ ${command}`);
+        state.terminalSocket.send(command + '\n');
+        if (input) {
+            input.value = '';
+            input.focus();
+        }
+    }
+
+    /* ------------------------------------------------------------ task queue */
+
+    function stopTaskPolling() {
+        if (state.taskTimer) {
+            window.clearInterval(state.taskTimer);
+            state.taskTimer = null;
+        }
+    }
+
+    function startTaskPolling() {
+        stopTaskPolling();
+        state.taskTimer = window.setInterval(() => {
+            if (state.page === 'tasks' && state.adminMode) {
+                fetchTasks();
+            }
+        }, 2000);
+    }
+
+    async function fetchTasks() {
+        if (state.taskInFlight || !state.adminMode) {
+            return;
+        }
+
+        state.taskInFlight = true;
+        try {
+            state.tasks = await requestJson('/api/tasks');
+            renderTasks();
+        } catch (error) {
+            if (error.status === 403) {
+                applyAdminMode(false);
+                fetchOverview();
+            } else if (state.page === 'tasks') {
+                toast(error.message || '读取任务队列失败', 'error');
+            }
+        } finally {
+            state.taskInFlight = false;
+        }
+    }
+
+    function renderTasks() {
+        const data = state.tasks;
+        const tasks = data && Array.isArray(data.Tasks) ? data.Tasks : [];
+        setText('tasksUpdated', data?.RefreshedAt ? `更新于 ${formatDateTime(data.RefreshedAt)}` : '—');
+        const summary = $('taskSummary');
+        if (summary) {
+            const running = tasks.filter((task) => task.Status === 'running' || task.Status === 'cancelling').length;
+            const queued = tasks.filter((task) => task.Status === 'queued').length;
+            const completed = tasks.filter((task) => task.Status === 'completed').length;
+            const failed = tasks.filter((task) => task.Status === 'failed').length;
+            summary.innerHTML = `
+                <div class="summary-card"><span>运行中</span><strong>${running}</strong><small>最多并发 2 个</small></div>
+                <div class="summary-card"><span>排队</span><strong>${queued}</strong><small>等待执行</small></div>
+                <div class="summary-card"><span>已完成</span><strong>${completed}</strong><small>可清除</small></div>
+                <div class="summary-card"><span>失败</span><strong>${failed}</strong><small>查看消息</small></div>
+            `;
+        }
+
+        const body = $('taskList');
+        if (!body) {
+            return;
+        }
+
+        body.innerHTML = '';
+        if (tasks.length === 0) {
+            addEmptyTableRow(body, 6, '当前没有任务。文件上传、复制、移动、打包和解包会自动进入队列。');
+            return;
+        }
+
+        tasks.forEach((task) => {
+            const row = document.createElement('tr');
+            const titleCell = document.createElement('td');
+            const title = document.createElement('strong');
+            title.textContent = task.Title || task.Kind || '文件任务';
+            titleCell.append(title, document.createElement('div'), document.createElement('span'));
+            titleCell.lastElementChild.className = 'task-id';
+            titleCell.lastElementChild.textContent = `${task.Kind || ''} · ${String(task.Id || '').slice(0, 8)}`;
+
+            const statusCell = document.createElement('td');
+            const pill = document.createElement('span');
+            pill.className = `status-pill task-status-${escapeHtml(task.Status || 'queued')}`;
+            const labels = {
+                queued: '排队中',
+                running: '执行中',
+                cancelling: '取消中',
+                completed: '已完成',
+                failed: '失败',
+                cancelled: '已取消'
+            };
+            pill.textContent = labels[task.Status] || task.Status || '—';
+            statusCell.appendChild(pill);
+
+            const progressCell = document.createElement('td');
+            const progressBox = document.createElement('div');
+            progressBox.className = 'task-progress';
+            const bar = document.createElement('div');
+            bar.className = 'task-progress-bar';
+            const fill = document.createElement('i');
+            fill.style.width = `${Math.max(0, Math.min(100, Number(task.Progress) || 0))}%`;
+            bar.appendChild(fill);
+            const percent = document.createElement('span');
+            percent.textContent = `${Math.round(Number(task.Progress) || 0)}%`;
+            progressBox.append(bar, percent);
+            progressCell.appendChild(progressBox);
+
+            const amountCell = createCell(
+                task.BytesTotal > 0
+                    ? `${formatBytes(task.BytesDone)} / ${formatBytes(task.BytesTotal)}`
+                    : (task.ItemsTotal > 0 ? `${task.ItemsDone || 0} / ${task.ItemsTotal} 项` : '—'),
+                'mono');
+
+            const messageCell = createCell(task.Message || '—');
+            const actionCell = document.createElement('td');
+            actionCell.className = 'align-right';
+            const actions = document.createElement('div');
+            actions.className = 'task-actions';
+            if (task.CanCancel) {
+                const cancel = document.createElement('button');
+                cancel.type = 'button';
+                cancel.className = 'btn-mini danger';
+                cancel.textContent = '取消';
+                cancel.addEventListener('click', () => cancelTask(task));
+                actions.appendChild(cancel);
+            } else {
+                actions.textContent = '—';
+            }
+            actionCell.appendChild(actions);
+            row.append(titleCell, statusCell, progressCell, amountCell, messageCell, actionCell);
+            body.appendChild(row);
+        });
+    }
+
+    async function cancelTask(task) {
+        if (!task || !window.confirm(`确定取消任务“${task.Title || task.Id}”吗？`)) {
+            return;
+        }
+
+        try {
+            await requestJson(`/api/tasks/${encodeURIComponent(task.Id)}/cancel`, { method: 'POST' });
+            toast('已请求取消任务', 'info');
+            fetchTasks();
+        } catch (error) {
+            toast(error.message || '取消任务失败', 'error');
+        }
+    }
+
+    async function clearTasks(mode) {
+        const label = mode === 'all' ? '全部任务（包括运行中的任务）' : '已完成/失败/已取消的任务';
+        if (!window.confirm(`确定清理${label}吗？`)) {
+            return;
+        }
+
+        try {
+            const result = await requestJson(`/api/tasks/clear?mode=${mode === 'all' ? 'all' : 'completed'}`, { method: 'POST' });
+            toast(result.Message || '任务队列已清理', 'success');
+            fetchTasks();
+        } catch (error) {
+            toast(error.message || '清理任务队列失败', 'error');
+        }
+    }
+
+    async function cleanupTaskStaging() {
+        if (!window.confirm('确定清理 task-staging 中没有活动任务关联的暂存目录吗？')) {
+            return;
+        }
+
+        try {
+            const result = await requestJson('/api/tasks/cleanup-staging', { method: 'POST' });
+            toast(result.Message || '暂存目录已清理', 'success');
+        } catch (error) {
+            toast(error.message || '清理暂存目录失败', 'error');
+        }
+    }
+
     async function fetchTools() {
         const iRequestSeq = ++state.toolsRequestSeq;
         try {
@@ -3900,6 +4397,69 @@
         $('filePermissionCloseX')?.addEventListener('click', () => closeModal('filePermissionModal'));
         $('filePermissionCancel')?.addEventListener('click', () => closeModal('filePermissionModal'));
         $('filePermissionSubmit')?.addEventListener('click', submitFilePermission);
+        $('fileMkdirOpen')?.addEventListener('click', openFileMkdirModal);
+        $('fileMkdirCloseX')?.addEventListener('click', () => closeModal('fileMkdirModal'));
+        $('fileMkdirCancel')?.addEventListener('click', () => closeModal('fileMkdirModal'));
+        $('fileMkdirSubmit')?.addEventListener('click', submitFileMkdir);
+        $('fileOperationCloseX')?.addEventListener('click', () => closeModal('fileOperationModal'));
+        $('fileOperationCancel')?.addEventListener('click', () => closeModal('fileOperationModal'));
+        $('fileOperationSubmit')?.addEventListener('click', submitFileOperation);
+        $('fileMove')?.addEventListener('click', () => openFileOperationModal('move'));
+        $('fileCopy')?.addEventListener('click', () => openFileOperationModal('copy'));
+        $('fileArchive')?.addEventListener('click', () => openFileOperationModal('archive'));
+        $('fileExtract')?.addEventListener('click', () => openFileOperationModal('extract'));
+        $('fileDeleteSelected')?.addEventListener('click', deleteSelectedFiles);
+        $('fileSelectAll')?.addEventListener('change', (event) => {
+            const checked = Boolean(event.target.checked);
+            $$('#fileManagerList input[type="checkbox"]').forEach((checkbox) => {
+                const path = checkbox.dataset.path;
+                if (!path) {
+                    return;
+                }
+                if (checked) {
+                    state.fileSelected.add(path);
+                } else {
+                    state.fileSelected.delete(path);
+                }
+                checkbox.checked = checked;
+            });
+            updateFileSelection();
+        });
+        $('fileArchiveFormat')?.addEventListener('change', (event) => {
+            const input = $('fileArchiveName');
+            const base = input.value.replace(/\.(zip|tar|tar\.gz|tgz)$/i, '');
+            input.value = `${base || 'archive'}.${event.target.value}`;
+        });
+
+        $('tasksRefresh')?.addEventListener('click', () => fetchTasks());
+        $('tasksCleanupStaging')?.addEventListener('click', cleanupTaskStaging);
+        $('tasksClearCompleted')?.addEventListener('click', () => clearTasks('completed'));
+        $('tasksClearAll')?.addEventListener('click', () => clearTasks('all'));
+        $('terminalReconnect')?.addEventListener('click', connectTerminal);
+        $('terminalClear')?.addEventListener('click', () => {
+            const output = $('terminalOutput');
+            if (output) {
+                output.textContent = '';
+            }
+            $('terminalInput')?.focus();
+        });
+        $('terminalInput')?.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                sendTerminalCommand();
+            } else if (event.key === 'ArrowUp') {
+                event.preventDefault();
+                if (state.terminalHistory.length > 0) {
+                    state.terminalHistoryIndex = Math.max(0, state.terminalHistoryIndex - 1);
+                    event.target.value = state.terminalHistory[state.terminalHistoryIndex] || '';
+                }
+            } else if (event.key === 'ArrowDown') {
+                event.preventDefault();
+                state.terminalHistoryIndex = Math.min(state.terminalHistory.length, state.terminalHistoryIndex + 1);
+                event.target.value = state.terminalHistory[state.terminalHistoryIndex] || '';
+            }
+        });
+        $('terminalOutput')?.addEventListener('click', () => $('terminalInput')?.focus());
 
         $('userRefresh')?.addEventListener('click', () => fetchUserManagement());
         $('userFilter')?.addEventListener('input', (event) => {

@@ -24,7 +24,9 @@
   - 管理员模式下可为每个已挂载卷打开“占用分析”，按目录/文件列出大小、文件数，并支持逐级进入；根目录每小时后台异步扫描并缓存。
 - **文件管理（管理员）**
   - 从根目录逐级浏览文件，显示大小、修改时间、所有者、所有组和权限模式。
-  - 支持下载文件、上传与同名替换、删除文件/目录；Linux 支持修改所有者/组和权限，并可选择递归应用到子目录/文件。
+  - 支持下载文件、上传（可批量）与同名替换、创建目录、删除文件/目录；Linux 支持修改所有者/组和权限，并可选择递归应用到子目录/文件。
+  - 支持多选文件/目录后复制、移动、打包为 zip/tar/tar.gz；支持解包 zip/tar/tar.gz/tgz。
+  - 复制、移动、上传、打包和解包进入后台任务队列；每个操作先写临时文件/目录，成功后再提交，失败或取消时尽力回滚。
   - 上传上限由 `FileUploadSizeLimitGB` 控制（浮点 GB；0 或负数表示不限）；采用临时文件写入后再移动，避免留下半截文件。
 - **进程管理（管理员）**
   - 列出进程名、PID/父 PID、可执行路径、命令行、用户、CPU、内存。
@@ -52,9 +54,16 @@
   - 左下角输入管理员密码进入；会话保存在 HttpOnly Cookie 中，默认 8 小时有效。
   - 可隐藏仅管理员可见的运维工具；重载工具、磁盘操作、用户管理、文件管理需要管理员会话。
   - 登录失败按 IP 限制为 5 次/分钟；同一 IP 在 15 分钟内累计失败 5 次后锁定 45 分钟。
+- **网页终端（管理员）**
+  - 左侧栏入口位于“运维工具”上方；通过 WebSocket 连接宿主 shell。
+  - Windows 使用 `cmd`，Linux 使用 `/bin/bash`；命令以看板服务权限执行。
+  - 管理员会话失效后连接会被关闭；当前为行式终端，不提供完整 TTY/交互式全屏程序。
 - **运维工具**
   - Metro 动态磁贴网格展示 `MaintenanceTools` 中定义的工具。
   - 点击磁贴弹出参数窗口，执行预定义命令序列，并按 `ResultPromptType` 展示结果。
+- **任务队列（管理员）**
+  - 左侧栏入口位于“运维工具”下方。
+  - 查看文件任务进度、取消任务、清理暂存目录、清除已完成任务或清空队列。
 - **配置与数据**
   - 启动时读取 `Config.cfg`，运行期间每 5 分钟自动重载（端口除外）。
   - 历史采样与运行日志以 JSON 写入 `Data` 目录；文件监控定义保存到 `Data/file-monitors.json`；每周清理过期记录。
@@ -349,6 +358,8 @@ fail2ban-client unban 1.2.3.4
   - 用户密码不会出现在命令行参数中：Linux 使用 `chpasswd` 标准输入，Windows 使用 PowerShell 标准输入；用户名、组名、路径和权限模式在服务端校验。
   - 文件管理允许管理员浏览、下载和删除非关键路径，风险很高；删除目录会递归删除内容。用户删除默认保留用户目录，可通过复选框选择同时删除；系统关键用户/组/路径会被拒绝。
   - 上传单文件上限由 `FileUploadSizeLimitGB` 控制，先写临时文件再替换；请只在受控内网使用。
+  - 文件任务在**入队时**完成管理员校验，执行期间不再依赖 Cookie 会话；管理员中途退出或会话过期不会中止已开始的任务。任务队列接口本身仍需管理员会话。
+  - 网页终端握手要求管理员会话，并每 20 秒复查一次管理员状态；会话失效会终止终端进程并关闭 WebSocket。终端拥有看板服务权限，风险极高。
    - `IsAdminOnly` 工具在非管理员模式下不会返回给前端；即使直接调用执行接口也会返回 403。
    - Linux 磁盘卸载要求管理员会话且进程为 root。
    - 管理员模式下的 Linux“高级挂载”允许输入任意绝对路径；服务端会拒绝 `/`、`/boot`、`/proc`、`/sys`、`/dev` 等关键路径，普通模式仍限制在 `/mnt/` 下。
@@ -377,6 +388,7 @@ Data/
 - 内存中保留最近 10 分钟（300 个采样点，2 秒一次）用于 10 分钟图表，启动时会从历史文件预填最近数据；1 小时至 1 周范围从按日 JSON 历史文件读取并按时间桶降采样，最多约 360 个点。
 - 日志每 3 秒批量落盘；Error 级别立即落盘。
 - 文件监控定义保存到 `Data/file-monitors.json`，监控结果仅缓存在内存中。
+- 上传暂存文件写入 `Data/task-staging`，任务完成、失败或取消后清理；任务队列本身为内存态。
 - 启动时及此后每 7 天清理一次超过 30 天的历史/日志文件。
 - 若程序目录不可写，Windows 回退到 `%ProgramData%\ServerDashboard\Data`，Linux 回退到 `/var/lib/server-dashboard`；仍不可写时使用临时目录。启动日志会打印实际数据目录。
 - 不依赖数据库。
@@ -503,7 +515,17 @@ Release/                            # 构建产物
 | DELETE | `/api/groups/{name}` | 删除用户组（管理员） |
 | GET | `/api/files?path=C:\\` | 目录列表与所有者/权限（管理员） |
 | GET | `/api/files/download?path=C:\\...` | 下载文件（管理员，流式响应） |
-| POST | `/api/files/upload` | multipart 上传/替换文件（管理员，字段：`path`、`overwrite`、`file`） |
+| POST | `/api/files/mkdir` | 创建目录（管理员），Body：`{"ParentPath":"...","Name":"newdir"}` |
+| POST | `/api/files/copy` | 后台复制任务（管理员），Body：`{"Paths":["..."],"DestinationPath":"...","Overwrite":false}` |
+| POST | `/api/files/move` | 后台移动任务（管理员），Body同上 |
+| POST | `/api/files/archive` | 后台打包任务（管理员），Body含 `ArchiveName`、`Format`（zip/tar/tar.gz） |
+| POST | `/api/files/extract` | 后台解包任务（管理员），Body：`{"Path":"...","DestinationPath":"...","Overwrite":false}` |
+| GET | `/api/tasks` | 当前任务队列（管理员） |
+| POST | `/api/tasks/{id}/cancel` | 取消任务（管理员） |
+| POST | `/api/tasks/clear?mode=completed\|all` | 清除已完成或清空队列（管理员） |
+| POST | `/api/tasks/cleanup-staging` | 清理已结束/无关联任务的 `task-staging` 暂存目录（管理员） |
+| WS | `/ws/terminal` | 管理员网页终端 WebSocket；握手和管理员状态均校验会话 |
+| POST | `/api/files/upload` | multipart 批量上传/替换文件（管理员，字段：`path`、`overwrite`、`file`） |
 | POST | `/api/files/delete` | 删除文件或空目录（管理员），Body：`{"Path":"..."}` |
 | POST | `/api/files/permissions` | Linux 修改所有者/组/权限（管理员） |
 | GET | `/api/icon?path=Icons/lock.png` | 图标（限制在 Icons / FavIcons 目录或内嵌图标） |
@@ -535,12 +557,13 @@ Release/                            # 构建产物
 - 2 × NVIDIA GeForce RTX 3090（`nvidia-smi` 正常）；
 - 8 个 Windows 卷（型号通过 `IOCTL_STORAGE_QUERY_PROPERTY` 正确读取）。
 
-已验证：主页实时指标与图表、温度面板与范围切换、配置热重载、工具执行（`IsSuccess` / `RawResult` 路径）、注入拦截、429 限流、磁盘列表与磁盘详情/SMART 弹窗、图标回退、服务安装与启动（Windows）；进程列表/树/过滤/结束、网络连接、文件监控增删/命中详情、设备树/搜索、磁盘占用分析（Windows）；Windows 用户/组增删改、文件管理上传/下载/删除、管理员 5 次失败锁定和移动端汉堡菜单与管理员登录。
+已验证：主页实时指标与图表、温度面板与范围切换、配置热重载、工具执行（`IsSuccess` / `RawResult` 路径）、注入拦截、429 限流、磁盘列表与磁盘详情/SMART 弹窗、图标回退、服务安装与启动（Windows）；进程列表/树/过滤/结束、网络连接、文件监控增删/命中详情、设备树/搜索、磁盘占用分析（Windows）；Windows 用户/组增删改与改名、文件管理批量上传/下载/复制/打包/解包/删除、任务队列与取消清理、网页终端命令交互、管理员 5 次失败锁定和移动端汉堡菜单与管理员登录。
 
 已知限制：
 
 - 本次构建环境为 Windows，Linux 版本已成功交叉编译并生成自包含单文件，但**未在真实 Ubuntu 主机上做运行验证**。首次部署建议执行 `./start-dashboard.sh --check`，再以 `--install-deps` 安装 util-linux、pciutils、usbutils 与 smartmontools。Linux 专用代码路径包括 `/proc`、`/sys`、`lsblk`、`lspci`、`lsusb`、`ss`、`lastlog`、`useradd`/`usermod`/`chpasswd`/`gpasswd`、`chown`/`chmod`、`smartctl`、`mount` 与 systemd 单元。
 - 文件管理页面在 Windows 上不显示 Unix 所有者/权限模式（显示 `—`），也不支持 chown/chmod；根目录、系统关键目录和程序目录受到删除保护。
+- 文件任务队列保存在内存中，程序重启后未完成任务不会恢复，`Data/task-staging` 中的残留暂存文件需要手动清理；复制/移动/打包/解包采用临时文件与尽力回滚，但系统崩溃等极端情况下仍可能留下临时项。
 - 用户/文件管理是高危操作，当前只提供单一管理员密码门禁；没有细粒度角色、操作审计或 HTTPS。
 - 设备可读名称在 Linux 上依赖 `lspci`/`lsusb` 与 sysfs 产品信息；缺少 pciutils/usbutils 时会退回为 PCI/USB ID，设备树仍可显示。
 - 进程 CPU 百分比通过相邻两次采样差值计算，首次打开页面时可能显示 0 或较低值，刷新后稳定；进程/连接/设备列表均受系统权限与命令可用性影响。

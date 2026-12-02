@@ -257,6 +257,12 @@ public sealed class HealthDto
 [JsonSerializable(typeof(FileListResponse))]
 [JsonSerializable(typeof(FilePermissionRequest))]
 [JsonSerializable(typeof(FileDeleteRequest))]
+[JsonSerializable(typeof(FileMkdirRequest))]
+[JsonSerializable(typeof(FileOperationRequest))]
+[JsonSerializable(typeof(FileArchiveRequest))]
+[JsonSerializable(typeof(FileExtractRequest))]
+[JsonSerializable(typeof(FileTaskListResponse))]
+[JsonSerializable(typeof(FileTaskInfo))]
 [JsonSerializable(typeof(LogFile))]
 [JsonSerializable(typeof(PersistedHistoryFile))]
 internal partial class DashboardJsonContext : JsonSerializerContext

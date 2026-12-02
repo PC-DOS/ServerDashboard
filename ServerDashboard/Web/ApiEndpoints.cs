@@ -16,6 +16,7 @@ using ServerDashboard.Processes;
 using ServerDashboard.Security;
 using ServerDashboard.Services;
 using ServerDashboard.State;
+using ServerDashboard.Terminal;
 using ServerDashboard.Users;
 
 namespace ServerDashboard.Web;
@@ -49,11 +50,24 @@ public static class ApiEndpoints
         DeviceInventoryService oDeviceService = oApp.Services.GetRequiredService<DeviceInventoryService>();
         LocalUserService oLocalUserService = oApp.Services.GetRequiredService<LocalUserService>();
         FileManagerService oFileManagerService = oApp.Services.GetRequiredService<FileManagerService>();
+        FileTaskQueueService oFileTaskQueue = oApp.Services.GetRequiredService<FileTaskQueueService>();
+        WebTerminalService oWebTerminal = oApp.Services.GetRequiredService<WebTerminalService>();
 
         MapAsset(oApp, oWebAssets, "/");
         MapAsset(oApp, oWebAssets, "/index.html");
         MapAsset(oApp, oWebAssets, "/app.css");
         MapAsset(oApp, oWebAssets, "/app.js");
+
+        oApp.Map("/ws/terminal", async oContext =>
+        {
+            if (!oAdminAuthService.IsAdmin(oContext))
+            {
+                oContext.Response.StatusCode = StatusCodes.Status403Forbidden;
+                return;
+            }
+
+            await oWebTerminal.HandleAsync(oContext);
+        });
 
         oApp.MapGet("/favicon.ico", async oContext =>
         {
@@ -64,7 +78,7 @@ public static class ApiEndpoints
             }
 
             oContext.Response.ContentType = sContentType;
-            oContext.Response.Headers.CacheControl = "public, max-age=600";
+            oContext.Response.Headers.CacheControl = "no-cache";
             await oContext.Response.Body.WriteAsync(arrBytes, oContext.RequestAborted);
         });
 
@@ -78,7 +92,7 @@ public static class ApiEndpoints
             }
 
             oContext.Response.ContentType = sContentType;
-            oContext.Response.Headers.CacheControl = "public, max-age=600";
+            oContext.Response.Headers.CacheControl = "no-cache";
             await oContext.Response.Body.WriteAsync(arrBytes, oContext.RequestAborted);
         });
 
@@ -981,32 +995,234 @@ public static class ApiEndpoints
                 return;
             }
 
-            IFormFile? oFile = oForm.Files.FirstOrDefault();
-            if (oFile == null || oFile.Length == 0)
+            List<IFormFile> lstFiles = oForm.Files.Where(o => o.Length > 0).ToList();
+            if (lstFiles.Count == 0)
             {
                 await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, "请选择要上传的文件");
                 return;
             }
 
-            if (lUploadLimit is long lMaxUpload && oFile.Length > lMaxUpload)
+            if (lUploadLimit is long lMaxUpload)
             {
-                await WriteErrorAsync(
-                    oContext,
-                    StatusCodes.Status413PayloadTooLarge,
-                    $"文件超过配置上传上限（{oConfigService.Current.Config.FileUploadSizeLimitGB.ToString("0.######", CultureInfo.InvariantCulture)} GB）");
-                return;
+                IFormFile? oTooLarge = lstFiles.FirstOrDefault(o => o.Length > lMaxUpload);
+                if (oTooLarge != null)
+                {
+                    await WriteErrorAsync(
+                        oContext,
+                        StatusCodes.Status413PayloadTooLarge,
+                        $"文件“{oTooLarge.FileName}”超过配置上传上限（{oConfigService.Current.Config.FileUploadSizeLimitGB.ToString("0.######", CultureInfo.InvariantCulture)} GB）");
+                    return;
+                }
             }
 
             string sDirectory = oForm["path"].ToString();
             bool bOverwrite = string.Equals(oForm["overwrite"].ToString(), "1", StringComparison.Ordinal);
-            await using Stream oStream = oFile.OpenReadStream();
-            MutationOutcome oOutcome = await oFileManagerService.UploadAsync(
-                sDirectory,
-                oFile.FileName,
-                oStream,
-                bOverwrite,
-                oContext.RequestAborted);
+            string sTaskId = Guid.NewGuid().ToString("N");
+            string sStagingDirectory = oFileTaskQueue.CreateStagingDirectory(sTaskId);
+            List<StagedUploadFile> lstStaged = new();
+            try
+            {
+                foreach (IFormFile oFile in lstFiles)
+                {
+                    string sSafeName = Path.GetFileName(oFile.FileName);
+                    if (string.IsNullOrWhiteSpace(sSafeName) || sSafeName is "." or ".." ||
+                        sSafeName.Contains('/') || sSafeName.Contains('\\') || sSafeName.Contains('\0'))
+                    {
+                        await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, $"文件名无效：{oFile.FileName}");
+                        return;
+                    }
+
+                    string sStagedPath = Path.Combine(sStagingDirectory, Guid.NewGuid().ToString("N") + ".upload");
+                    await using (Stream oInput = oFile.OpenReadStream())
+                    await using (FileStream oOutput = new(sStagedPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1024 * 1024, useAsync: true))
+                    {
+                        await oInput.CopyToAsync(oOutput, 1024 * 1024, oContext.RequestAborted);
+                    }
+
+                    lstStaged.Add(new StagedUploadFile
+                    {
+                        TempPath = sStagedPath,
+                        FileName = sSafeName,
+                        Length = oFile.Length
+                    });
+                }
+            }
+            catch (Exception oException)
+            {
+                oFileTaskQueue.ReleaseStaging(sStagingDirectory);
+                await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, "暂存上传文件失败", oException.Message);
+                return;
+            }
+
+            string sTaskIdResult = oFileTaskQueue.Enqueue(
+                "upload",
+                $"上传 {lstStaged.Count} 个文件到 {sDirectory}",
+                async (oCancellationToken, oProgress) =>
+                {
+                    try
+                    {
+                        return await oFileManagerService.UploadStagedAsync(
+                            lstStaged,
+                            sDirectory,
+                            bOverwrite,
+                            oCancellationToken,
+                            oProgress);
+                    }
+                    finally
+                    {
+                        oFileTaskQueue.ReleaseStaging(sStagingDirectory);
+                    }
+                },
+                () => oFileTaskQueue.ReleaseStaging(sStagingDirectory),
+                sTaskId);
+
+            await WriteJsonAsync(
+                oContext,
+                new SimpleResultDto
+                {
+                    Success = true,
+                    Message = $"已加入任务队列：上传 {lstStaged.Count} 个文件",
+                    Detail = sTaskIdResult
+                },
+                DashboardJsonContext.Default.SimpleResultDto);
+        });
+
+        oApp.MapPost("/api/files/mkdir", async oContext =>
+        {
+            if (!await EnsureAdminAsync(oContext, oAdminAuthService, "文件管理需要管理员模式"))
+            {
+                return;
+            }
+
+            FileMkdirRequest? oRequest = await ReadJsonBodyAsync(oContext, DashboardJsonContext.Default.FileMkdirRequest);
+            if (oRequest == null)
+            {
+                return;
+            }
+
+            MutationOutcome oOutcome = oFileManagerService.CreateDirectory(oRequest);
             await WriteMutationAsync(oContext, oOutcome);
+        });
+
+        oApp.MapPost("/api/files/copy", async oContext => await EnqueueFileOperationAsync(
+            oContext,
+            oAdminAuthService,
+            oFileTaskQueue,
+            "copy",
+            "复制",
+            DashboardJsonContext.Default.FileOperationRequest,
+            (oRequest, oToken, oProgress) => oFileManagerService.CopyAsync(oRequest, false, oToken, oProgress)));
+
+        oApp.MapPost("/api/files/move", async oContext => await EnqueueFileOperationAsync(
+            oContext,
+            oAdminAuthService,
+            oFileTaskQueue,
+            "move",
+            "移动",
+            DashboardJsonContext.Default.FileOperationRequest,
+            (oRequest, oToken, oProgress) => oFileManagerService.CopyAsync(oRequest, true, oToken, oProgress)));
+
+        oApp.MapPost("/api/files/archive", async oContext =>
+        {
+            if (!await EnsureAdminAsync(oContext, oAdminAuthService, "文件管理需要管理员模式"))
+            {
+                return;
+            }
+
+            FileArchiveRequest? oRequest = await ReadJsonBodyAsync(oContext, DashboardJsonContext.Default.FileArchiveRequest);
+            if (oRequest == null)
+            {
+                return;
+            }
+
+            string sTaskId = oFileTaskQueue.Enqueue(
+                "archive",
+                $"打包 {oRequest.Paths.Count} 项",
+                (oToken, oProgress) => oFileManagerService.ArchiveAsync(oRequest, oToken, oProgress));
+            await WriteJsonAsync(
+                oContext,
+                new SimpleResultDto { Success = true, Message = "已加入打包任务队列", Detail = sTaskId },
+                DashboardJsonContext.Default.SimpleResultDto);
+        });
+
+        oApp.MapPost("/api/files/extract", async oContext =>
+        {
+            if (!await EnsureAdminAsync(oContext, oAdminAuthService, "文件管理需要管理员模式"))
+            {
+                return;
+            }
+
+            FileExtractRequest? oRequest = await ReadJsonBodyAsync(oContext, DashboardJsonContext.Default.FileExtractRequest);
+            if (oRequest == null)
+            {
+                return;
+            }
+
+            string sTaskId = oFileTaskQueue.Enqueue(
+                "extract",
+                $"解包 {Path.GetFileName(oRequest.Path)}",
+                (oToken, oProgress) => oFileManagerService.ExtractAsync(oRequest, oToken, oProgress));
+            await WriteJsonAsync(
+                oContext,
+                new SimpleResultDto { Success = true, Message = "已加入解包任务队列", Detail = sTaskId },
+                DashboardJsonContext.Default.SimpleResultDto);
+        });
+
+        oApp.MapGet("/api/tasks", async oContext =>
+        {
+            if (!await EnsureAdminAsync(oContext, oAdminAuthService, "任务队列需要管理员模式"))
+            {
+                return;
+            }
+
+            await WriteJsonAsync(oContext, oFileTaskQueue.Get(), DashboardJsonContext.Default.FileTaskListResponse);
+        });
+
+        oApp.MapPost("/api/tasks/{id}/cancel", async oContext =>
+        {
+            if (!await EnsureAdminAsync(oContext, oAdminAuthService, "任务队列需要管理员模式"))
+            {
+                return;
+            }
+
+            string sId = oContext.Request.RouteValues["id"]?.ToString() ?? string.Empty;
+            bool bCancelled = oFileTaskQueue.Cancel(sId);
+            await WriteJsonAsync(
+                oContext,
+                new SimpleResultDto { Success = bCancelled, Message = bCancelled ? "已请求取消任务" : "任务不存在或已结束" },
+                DashboardJsonContext.Default.SimpleResultDto,
+                bCancelled ? StatusCodes.Status200OK : StatusCodes.Status404NotFound);
+        });
+
+        oApp.MapPost("/api/tasks/clear", async oContext =>
+        {
+            if (!await EnsureAdminAsync(oContext, oAdminAuthService, "任务队列需要管理员模式"))
+            {
+                return;
+            }
+
+            string sMode = oContext.Request.Query["mode"].ToString();
+            int iCount = string.Equals(sMode, "all", StringComparison.OrdinalIgnoreCase)
+                ? oFileTaskQueue.ClearAll()
+                : oFileTaskQueue.ClearCompleted();
+            await WriteJsonAsync(
+                oContext,
+                new SimpleResultDto { Success = true, Message = $"已清理 {iCount} 个任务" },
+                DashboardJsonContext.Default.SimpleResultDto);
+        });
+
+        oApp.MapPost("/api/tasks/cleanup-staging", async oContext =>
+        {
+            if (!await EnsureAdminAsync(oContext, oAdminAuthService, "任务队列需要管理员模式"))
+            {
+                return;
+            }
+
+            int iRemoved = oFileTaskQueue.CleanupStaging();
+            await WriteJsonAsync(
+                oContext,
+                new SimpleResultDto { Success = true, Message = $"已清理 {iRemoved} 个暂存目录" },
+                DashboardJsonContext.Default.SimpleResultDto);
         });
 
         oApp.MapGet("/api/disks/usage", async oContext =>
@@ -1098,6 +1314,52 @@ public static class ApiEndpoints
             oDto,
             DashboardJsonContext.Default.SimpleResultDto,
             oOutcome.Success ? StatusCodes.Status200OK : StatusCodes.Status400BadRequest);
+    }
+
+    private static void TryDeleteDirectory(string sPath)
+    {
+        try
+        {
+            if (Directory.Exists(sPath))
+            {
+                Directory.Delete(sPath, recursive: true);
+            }
+        }
+        catch
+        {
+            // ignored
+        }
+    }
+
+    private static async Task EnqueueFileOperationAsync<T>(
+        HttpContext oContext,
+        AdminAuthService oAuth,
+        FileTaskQueueService oTaskQueue,
+        string sKind,
+        string sVerb,
+        JsonTypeInfo<T> oTypeInfo,
+        Func<T, CancellationToken, IProgress<FileTaskProgress>, Task<string>> oOperation)
+        where T : class
+    {
+        if (!await EnsureAdminAsync(oContext, oAuth, "文件管理需要管理员模式"))
+        {
+            return;
+        }
+
+        T? oRequest = await ReadJsonBodyAsync(oContext, oTypeInfo);
+        if (oRequest == null)
+        {
+            return;
+        }
+
+        string sTaskId = oTaskQueue.Enqueue(
+            sKind,
+            sVerb,
+            (oToken, oProgress) => oOperation(oRequest, oToken, oProgress));
+        await WriteJsonAsync(
+            oContext,
+            new SimpleResultDto { Success = true, Message = $"已加入{sVerb}任务队列", Detail = sTaskId },
+            DashboardJsonContext.Default.SimpleResultDto);
     }
 
     private static void MapAsset(WebApplication oApp, WebAssets oWebAssets, string sPrimaryPath)    {
