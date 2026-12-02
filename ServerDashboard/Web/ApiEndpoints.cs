@@ -25,7 +25,7 @@ public static class ApiEndpoints
 {
     private const int MaxJsonBodyBytes = 32 * 1024;
     private const int MaxStepOutputCharacters = 20 * 1024;
-    private const long MaxUploadBytes = 1024L * 1024 * 1024;
+    private const long UploadRequestOverheadBytes = 8L * 1024 * 1024;
 
     public static void Map(WebApplication oApp)
     {
@@ -804,7 +804,8 @@ public static class ApiEndpoints
             }
 
             string sName = oContext.Request.RouteValues["name"]?.ToString() ?? string.Empty;
-            MutationOutcome oOutcome = await oLocalUserService.DeleteUserAsync(sName, oContext.RequestAborted);
+            bool bRemoveHome = string.Equals(oContext.Request.Query["removeHome"].ToString(), "1", StringComparison.Ordinal);
+            MutationOutcome oOutcome = await oLocalUserService.DeleteUserAsync(sName, bRemoveHome, oContext.RequestAborted);
             await WriteMutationAsync(oContext, oOutcome);
         });
 
@@ -921,7 +922,10 @@ public static class ApiEndpoints
                 return;
             }
 
-            MutationOutcome oOutcome = await oFileManagerService.DeleteAsync(oRequest.Path, oContext.RequestAborted);
+            MutationOutcome oOutcome = await oFileManagerService.DeleteAsync(
+                oRequest.Path,
+                oRequest.Recursive,
+                oContext.RequestAborted);
             await WriteMutationAsync(oContext, oOutcome);
         });
 
@@ -950,9 +954,14 @@ public static class ApiEndpoints
             }
 
             IHttpMaxRequestBodySizeFeature? oSizeFeature = oContext.Features.Get<IHttpMaxRequestBodySizeFeature>();
+            long? lUploadLimit = GetUploadLimitBytes(oConfigService);
             if (oSizeFeature != null && !oSizeFeature.IsReadOnly)
             {
-                oSizeFeature.MaxRequestBodySize = MaxUploadBytes;
+                oSizeFeature.MaxRequestBodySize = lUploadLimit is long lLimit
+                    ? (lLimit > long.MaxValue - UploadRequestOverheadBytes
+                        ? long.MaxValue
+                        : lLimit + UploadRequestOverheadBytes)
+                    : long.MaxValue;
             }
 
             if (!oContext.Request.HasFormContentType)
@@ -976,6 +985,15 @@ public static class ApiEndpoints
             if (oFile == null || oFile.Length == 0)
             {
                 await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, "请选择要上传的文件");
+                return;
+            }
+
+            if (lUploadLimit is long lMaxUpload && oFile.Length > lMaxUpload)
+            {
+                await WriteErrorAsync(
+                    oContext,
+                    StatusCodes.Status413PayloadTooLarge,
+                    $"文件超过配置上传上限（{oConfigService.Current.Config.FileUploadSizeLimitGB.ToString("0.######", CultureInfo.InvariantCulture)} GB）");
                 return;
             }
 
@@ -1013,6 +1031,18 @@ public static class ApiEndpoints
                 oContext.RequestAborted);
             await WriteJsonAsync(oContext, oResponse, DashboardJsonContext.Default.DiskUsageSnapshot);
         });
+    }
+
+    private static long? GetUploadLimitBytes(ConfigService oConfigService)
+    {
+        double dGb = oConfigService.Current.Config.FileUploadSizeLimitGB;
+        if (double.IsNaN(dGb) || double.IsInfinity(dGb) || dGb <= 0)
+        {
+            return null;
+        }
+
+        double dBytes = dGb * 1024d * 1024d * 1024d;
+        return dBytes >= long.MaxValue ? long.MaxValue : (long)Math.Ceiling(dBytes);
     }
 
     private static async Task<bool> EnsureAdminAsync(HttpContext oContext, AdminAuthService oAuth, string sMessage)

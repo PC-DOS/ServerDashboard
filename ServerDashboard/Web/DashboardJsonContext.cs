@@ -115,6 +115,7 @@ public sealed class ConfigSummaryDto
     public string FavIconUrl { get; set; } = string.Empty;
     public string? Notification { get; set; }
     public int TrafficControl { get; set; }
+    public double FileUploadSizeLimitGB { get; set; }
     public int Port { get; set; }
     public DateTimeOffset ReloadedAt { get; set; }
     public int Version { get; set; }

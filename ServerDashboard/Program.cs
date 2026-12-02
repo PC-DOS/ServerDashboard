@@ -81,7 +81,7 @@ oBuilder.Services.Configure<HostOptions>(oOptions =>
 
 oBuilder.Services.Configure<FormOptions>(oOptions =>
 {
-    oOptions.MultipartBodyLengthLimit = 1024L * 1024 * 1024;
+    oOptions.MultipartBodyLengthLimit = long.MaxValue;
 });
 
 oBuilder.WebHost.ConfigureKestrel(oKestrel =>

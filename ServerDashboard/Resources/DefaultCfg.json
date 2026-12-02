@@ -5,6 +5,7 @@
     "FavIcon" : "FavIcons/FavIcon.png",
     "Notification" : "",
     "TrafficControl" : 2,
+    "FileUploadSizeLimitGB" : 5.0,
     "MaintenanceTools" : [
         {
             "Name" : "Fail2Ban解封",

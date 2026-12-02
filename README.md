@@ -24,8 +24,8 @@
   - 管理员模式下可为每个已挂载卷打开“占用分析”，按目录/文件列出大小、文件数，并支持逐级进入；根目录每小时后台异步扫描并缓存。
 - **文件管理（管理员）**
   - 从根目录逐级浏览文件，显示大小、修改时间、所有者、所有组和权限模式。
-  - 支持下载文件、上传与同名替换、删除文件/空目录；Linux 支持修改所有者/组和权限，并可选择递归应用到子目录/文件。
-  - 单文件上传上限 1 GB，采用临时文件写入后再移动，避免留下半截文件。
+  - 支持下载文件、上传与同名替换、删除文件/目录；Linux 支持修改所有者/组和权限，并可选择递归应用到子目录/文件。
+  - 上传上限由 `FileUploadSizeLimitGB` 控制（浮点 GB；0 或负数表示不限）；采用临时文件写入后再移动，避免留下半截文件。
 - **进程管理（管理员）**
   - 列出进程名、PID/父 PID、可执行路径、命令行、用户、CPU、内存。
   - 支持列表/进程树切换、文本过滤、多选批量结束进程。
@@ -214,6 +214,7 @@ sudo ./uninstall-service.sh
     "FavIcon": "FavIcons/FavIcon.png",
     "Notification": "",
     "TrafficControl": 2,
+    "FileUploadSizeLimitGB": 5.0,
     "MaintenanceTools": [
         {
             "Name": "Fail2Ban解封",
@@ -242,6 +243,7 @@ sudo ./uninstall-service.sh
 | `FavIcon` | string | 浏览器标题栏/选项卡 FavIcon 路径，例如 `FavIcons/FavIcon.png`；该默认文件已内嵌。为空时回退到 `Icon`。 |
 | `Notification` | string | 主页顶部运维通知。为空或未定义时不显示。 |
 | `TrafficControl` | int | 单个 IP 每秒最多可提交的命令数量；`<= 0` 表示不限制。 |
+| `FileUploadSizeLimitGB` | double | 文件管理单文件上传上限，单位 GB；`0` 或负数表示不限。热重载后对新上传生效。 |
 | `MaintenanceTools` | array | 运维工具数组，见下。 |
 
 #### 管理员密码文件
@@ -345,8 +347,8 @@ fail2ban-client unban 1.2.3.4
    - 管理员会话是服务端随机 Token + HttpOnly/SameSite=Strict Cookie，默认 8 小时有效；登录失败按 IP 限制为 5 次/分钟；同一 IP 在 15 分钟内累计失败 5 次后锁定 45 分钟。
   - 用户管理、文件管理、进程管理、网络连接、占用分析等接口均在服务端校验管理员会话，非管理员直接请求返回 403。
   - 用户密码不会出现在命令行参数中：Linux 使用 `chpasswd` 标准输入，Windows 使用 PowerShell 标准输入；用户名、组名、路径和权限模式在服务端校验。
-  - 文件管理允许管理员浏览和删除任意非根路径，风险很高；用户删除不会删除用户目录，系统关键用户/组/路径会被拒绝。
-  - 上传单文件上限 1 GB，先写临时文件再原子替换；请只在受控内网使用。
+  - 文件管理允许管理员浏览、下载和删除非关键路径，风险很高；删除目录会递归删除内容。用户删除默认保留用户目录，可通过复选框选择同时删除；系统关键用户/组/路径会被拒绝。
+  - 上传单文件上限由 `FileUploadSizeLimitGB` 控制，先写临时文件再替换；请只在受控内网使用。
    - `IsAdminOnly` 工具在非管理员模式下不会返回给前端；即使直接调用执行接口也会返回 403。
    - Linux 磁盘卸载要求管理员会话且进程为 root。
    - 管理员模式下的 Linux“高级挂载”允许输入任意绝对路径；服务端会拒绝 `/`、`/boot`、`/proc`、`/sys`、`/dev` 等关键路径，普通模式仍限制在 `/mnt/` 下。
@@ -538,7 +540,7 @@ Release/                            # 构建产物
 已知限制：
 
 - 本次构建环境为 Windows，Linux 版本已成功交叉编译并生成自包含单文件，但**未在真实 Ubuntu 主机上做运行验证**。首次部署建议执行 `./start-dashboard.sh --check`，再以 `--install-deps` 安装 util-linux、pciutils、usbutils 与 smartmontools。Linux 专用代码路径包括 `/proc`、`/sys`、`lsblk`、`lspci`、`lsusb`、`ss`、`lastlog`、`useradd`/`usermod`/`chpasswd`/`gpasswd`、`chown`/`chmod`、`smartctl`、`mount` 与 systemd 单元。
-- 文件管理页面在 Windows 上不显示 Unix 所有者/权限模式（显示 `—`），也不支持 chown/chmod；删除非空目录会被拒绝。
+- 文件管理页面在 Windows 上不显示 Unix 所有者/权限模式（显示 `—`），也不支持 chown/chmod；根目录、系统关键目录和程序目录受到删除保护。
 - 用户/文件管理是高危操作，当前只提供单一管理员密码门禁；没有细粒度角色、操作审计或 HTTPS。
 - 设备可读名称在 Linux 上依赖 `lspci`/`lsusb` 与 sysfs 产品信息；缺少 pciutils/usbutils 时会退回为 PCI/USB ID，设备树仍可显示。
 - 进程 CPU 百分比通过相邻两次采样差值计算，首次打开页面时可能显示 0 或较低值，刷新后稳定；进程/连接/设备列表均受系统权限与命令可用性影响。

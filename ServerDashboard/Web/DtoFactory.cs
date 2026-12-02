@@ -33,6 +33,7 @@ public static class DtoFactory
                 FavIconUrl = oIcons.GetIconUrl(oConfigSnapshot.Config.FavIcon),
                 Notification = oConfigSnapshot.Config.Notification,
                 TrafficControl = oConfigSnapshot.Config.TrafficControl,
+                FileUploadSizeLimitGB = oConfigSnapshot.Config.FileUploadSizeLimitGB,
                 Port = iPort,
                 ReloadedAt = oConfigSnapshot.LoadedAt,
                 Version = oConfigSnapshot.Version,

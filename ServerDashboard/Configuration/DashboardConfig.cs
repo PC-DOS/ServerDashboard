@@ -11,6 +11,7 @@ public sealed class DashboardConfig
     public string FavIcon { get; set; } = string.Empty;
     public string? Notification { get; set; }
     public int TrafficControl { get; set; }
+    public double FileUploadSizeLimitGB { get; set; } = 5.0;
     public List<MaintenanceToolConfig> MaintenanceTools { get; set; } = new();
 }
 

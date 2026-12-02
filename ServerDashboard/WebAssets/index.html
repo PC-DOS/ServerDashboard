@@ -558,7 +558,7 @@
             <label class="field"><span>目标目录</span><input id="fileUploadPath" type="text" readonly></label>
             <label class="field"><span>选择文件</span><input id="fileUploadFile" type="file"></label>
             <label class="check-line"><input id="fileUploadOverwrite" type="checkbox"> 同名文件存在时替换</label>
-            <p class="hint">单文件最大 1 GB；上传先写入临时文件，成功后再替换目标文件。</p>
+            <p class="hint" id="fileUploadLimitHint">单文件大小受 Config.cfg 的 FileUploadSizeLimitGB 限制。</p>
         </div>
         <div class="modal-foot">
             <span class="modal-hint">仅管理员可上传</span>
@@ -658,6 +658,33 @@
             <div class="modal-actions">
                 <button class="btn ghost" type="button" id="groupModalCancel">取消</button>
                 <button class="btn primary" type="button" id="groupModalSubmit">保存</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 删除用户确认 -->
+<div class="modal-layer" id="userDeleteModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="userDeleteTitle">
+        <div class="modal-head">
+            <div class="modal-head-icon modal-head-icon-static">DEL</div>
+            <div class="modal-heading">
+                <span class="eyebrow">DELETE USER</span>
+                <h3 id="userDeleteTitle">删除用户</h3>
+            </div>
+            <button class="icon-btn" type="button" id="userDeleteCloseX" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body">
+            <p class="modal-sub" id="userDeletePath">—</p>
+            <p class="hint">删除后用户将无法登录；默认保留用户目录和文件。</p>
+            <label class="check-line"><input id="userDeleteHome" type="checkbox"> 同时删除用户目录（不可恢复）</label>
+            <p class="hint">勾选后会递归删除该用户的 home/用户配置文件目录。</p>
+        </div>
+        <div class="modal-foot">
+            <span class="modal-hint">仅管理员可删除</span>
+            <div class="modal-actions">
+                <button class="btn ghost" type="button" id="userDeleteCancel">取消</button>
+                <button class="btn danger" type="button" id="userDeleteSubmit">删除用户</button>
             </div>
         </div>
     </div>

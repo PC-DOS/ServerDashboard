@@ -214,6 +214,11 @@ public sealed class ConfigService : IDisposable
             oConfig.TrafficControl = 10000;
         }
 
+        if (double.IsNaN(oConfig.FileUploadSizeLimitGB) || double.IsInfinity(oConfig.FileUploadSizeLimitGB))
+        {
+            oConfig.FileUploadSizeLimitGB = 0;
+        }
+
         oConfig.MaintenanceTools ??= new List<MaintenanceToolConfig>();
         if (oConfig.MaintenanceTools.Count > 200)
         {

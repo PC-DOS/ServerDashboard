@@ -78,6 +78,7 @@
         userFilter: '',
         editingUserName: '',
         editingGroupName: '',
+        deletingUser: null,
         mobileNavOpen: false,
         usagePath: '',
         usageRoot: '',
@@ -868,7 +869,8 @@
             if (!$('usageModal').hidden) {
                 closeUsageModal();
             }
-            ['userModal', 'groupModal', 'fileUploadModal', 'filePermissionModal'].forEach((id) => closeModal(id));
+            ['userModal', 'userDeleteModal', 'groupModal', 'fileUploadModal', 'filePermissionModal'].forEach((id) => closeModal(id));
+            state.deletingUser = null;
         }
 
         if (bChanged && bRefresh) {
@@ -985,6 +987,7 @@
             state.wasOnline = state.online;
             state.online = true;
             setConnection(true);
+            updateFileUploadLimitHint();
             renderOverview(data);
         } catch (error) {
             state.online = false;
@@ -3045,7 +3048,20 @@
         $('fileUploadPath').value = state.fileUploadTarget;
         $('fileUploadFile').value = '';
         $('fileUploadOverwrite').checked = false;
+        updateFileUploadLimitHint();
         openModal('fileUploadModal');
+    }
+
+    function updateFileUploadLimitHint() {
+        const hint = $('fileUploadLimitHint');
+        if (!hint) {
+            return;
+        }
+
+        const limit = Number(state.overview?.Config?.FileUploadSizeLimitGB ?? 0);
+        hint.textContent = limit > 0
+            ? `单文件最大 ${limit} GB；上传先写临时文件，成功后再替换目标文件。`
+            : '单文件大小不限；上传先写临时文件，成功后再替换目标文件。';
     }
 
     async function submitFileUpload() {
@@ -3123,14 +3139,22 @@
     }
 
     async function deleteFileEntry(entry) {
-        if (!entry || !window.confirm(`确定删除“${entry.Name}”吗？`)) {
+        if (!entry) {
+            return;
+        }
+
+        const isDirectory = Boolean(entry.IsDirectory);
+        const message = isDirectory
+            ? `确定删除目录“${entry.Name}”及其全部内容吗？\n该操作不可恢复。`
+            : `确定删除文件“${entry.Name}”吗？`;
+        if (!window.confirm(message)) {
             return;
         }
 
         try {
             const result = await requestJson('/api/files/delete', {
                 method: 'POST',
-                body: JSON.stringify({ Path: entry.FullPath })
+                body: JSON.stringify({ Path: entry.FullPath, Recursive: isDirectory })
             });
             toast(result.Message || '已删除', 'success');
             fetchFileManager(state.fileManagerPath);
@@ -3272,7 +3296,7 @@
                     del.type = 'button';
                     del.className = 'btn-mini danger';
                     del.textContent = '删除';
-                    del.addEventListener('click', () => deleteUser(user));
+                    del.addEventListener('click', () => openUserDeleteModal(user));
                     actions.appendChild(del);
                 } else {
                     actions.textContent = '—';
@@ -3457,17 +3481,37 @@
         }
     }
 
-    async function deleteUser(user) {
-        if (!user || !window.confirm(`确定删除用户“${user.Name}”吗？\n用户目录不会被删除。`)) {
+    function openUserDeleteModal(user) {
+        if (!user || !state.adminMode) {
             return;
         }
 
+        state.deletingUser = user;
+        setText('userDeleteTitle', `删除用户：${user.Name}`);
+        setText('userDeletePath', user.HomePath || '用户目录未知');
+        $('userDeleteHome').checked = false;
+        openModal('userDeleteModal');
+    }
+
+    async function submitUserDelete() {
+        const user = state.deletingUser;
+        if (!user) {
+            return;
+        }
+
+        const button = $('userDeleteSubmit');
+        button.disabled = true;
         try {
-            const result = await requestJson(`/api/users/${encodeURIComponent(user.Name)}`, { method: 'DELETE' });
+            const url = `/api/users/${encodeURIComponent(user.Name)}${$('userDeleteHome').checked ? '?removeHome=1' : ''}`;
+            const result = await requestJson(url, { method: 'DELETE' });
             toast(result.Message || '已删除用户', 'success');
+            closeModal('userDeleteModal');
+            state.deletingUser = null;
             fetchUserManagement();
         } catch (error) {
             toast(error.message || '删除用户失败', 'error');
+        } finally {
+            button.disabled = false;
         }
     }
 
@@ -3879,6 +3923,9 @@
         $('userModalCloseX')?.addEventListener('click', () => closeModal('userModal'));
         $('userModalCancel')?.addEventListener('click', () => closeModal('userModal'));
         $('userModalSubmit')?.addEventListener('click', submitUserModal);
+        $('userDeleteCloseX')?.addEventListener('click', () => closeModal('userDeleteModal'));
+        $('userDeleteCancel')?.addEventListener('click', () => closeModal('userDeleteModal'));
+        $('userDeleteSubmit')?.addEventListener('click', submitUserDelete);
         $('groupModalCloseX')?.addEventListener('click', () => closeModal('groupModal'));
         $('groupModalCancel')?.addEventListener('click', () => closeModal('groupModal'));
         $('groupModalSubmit')?.addEventListener('click', submitGroupModal);

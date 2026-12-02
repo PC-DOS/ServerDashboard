@@ -102,7 +102,7 @@ public sealed class LocalUserService
             : await UpdateLinuxUserAsync(sOriginalName, oRequest, oCancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<MutationOutcome> DeleteUserAsync(string sUserName, CancellationToken oCancellationToken)
+    public async Task<MutationOutcome> DeleteUserAsync(string sUserName, bool bRemoveHome, CancellationToken oCancellationToken)
     {
         if (!IsSafeUserName(sUserName))
         {
@@ -135,8 +135,8 @@ public sealed class LocalUserService
         }
 
         return OperatingSystem.IsWindows()
-            ? await DeleteWindowsUserAsync(sUserName, oCancellationToken).ConfigureAwait(false)
-            : await DeleteLinuxUserAsync(sUserName, oCancellationToken).ConfigureAwait(false);
+            ? await DeleteWindowsUserAsync(sUserName, bRemoveHome, oCancellationToken).ConfigureAwait(false)
+            : await DeleteLinuxUserAsync(sUserName, bRemoveHome, oCancellationToken).ConfigureAwait(false);
     }
 
     public async Task<MutationOutcome> CreateGroupAsync(GroupMutationRequest oRequest, CancellationToken oCancellationToken)
@@ -408,14 +408,17 @@ public sealed class LocalUserService
         return MutationOutcome.Ok("已更新用户");
     }
 
-    private async Task<MutationOutcome> DeleteLinuxUserAsync(string sUserName, CancellationToken oCancellationToken)
+    private async Task<MutationOutcome> DeleteLinuxUserAsync(string sUserName, bool bRemoveHome, CancellationToken oCancellationToken)
     {
+        List<string> lstArgs = bRemoveHome
+            ? new List<string> { "-r", sUserName }
+            : new List<string> { sUserName };
         CommandResult oResult = await oCommandRunner.RunDirectAsync(
             "userdel",
-            new[] { sUserName },
+            lstArgs,
             oCancellationToken).ConfigureAwait(false);
         return oResult.Success
-            ? MutationOutcome.Ok("已删除用户，用户目录已保留", oResult.Output)
+            ? MutationOutcome.Ok(bRemoveHome ? "已删除用户及其用户目录" : "已删除用户，用户目录已保留", oResult.Output)
             : MutationOutcome.Fail("删除用户失败", oResult.Output);
     }
 
@@ -650,7 +653,9 @@ public sealed class LocalUserService
             string[] arr = sLine.Split(':');
             if (arr.Length >= 7)
             {
-                lst.Add(new PasswdEntry(arr[0], arr[2], arr[3], arr[4], arr[5], arr[6]));
+                // GECOS 可包含逗号分隔的附加字段（如 ,,,）；只取全名字段，避免页面出现 ",,,"。
+                string sFullName = arr[4].Split(',')[0].Trim();
+                lst.Add(new PasswdEntry(arr[0], arr[2], arr[3], sFullName, arr[5], arr[6]));
             }
         }
 
@@ -991,14 +996,40 @@ foreach ($g in (Get-LocalGroup)) {
         return await RunWindowsMutationAsync(sScript, oRequest.Password, "已更新 Windows 用户", oCancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<MutationOutcome> DeleteWindowsUserAsync(string sUserName, CancellationToken oCancellationToken)
+    private async Task<MutationOutcome> DeleteWindowsUserAsync(string sUserName, bool bRemoveHome, CancellationToken oCancellationToken)
     {
         string sScript = $"$ErrorActionPreference = 'Stop'; Remove-LocalUser -Name '{PsLiteral(sUserName)}' -ErrorAction Stop";
         CommandResult oResult = await oCommandRunner.RunDirectAsync(
             "powershell.exe",
             new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", sScript },
             oCancellationToken).ConfigureAwait(false);
-        return oResult.Success ? MutationOutcome.Ok("已删除用户，用户配置文件已保留", oResult.Output) : MutationOutcome.Fail("删除用户失败", oResult.Output);
+        if (!oResult.Success)
+        {
+            return MutationOutcome.Fail("删除用户失败", oResult.Output);
+        }
+
+        if (bRemoveHome)
+        {
+            try
+            {
+                string sProfile = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.System).Substring(0, 2) + "\\",
+                    "Users",
+                    sUserName);
+                if (Directory.Exists(sProfile))
+                {
+                    Directory.Delete(sProfile, recursive: true);
+                }
+
+                return MutationOutcome.Ok("已删除用户及其用户目录", oResult.Output);
+            }
+            catch (Exception oException)
+            {
+                return MutationOutcome.Ok("已删除用户，但删除用户目录失败：" + oException.Message, oResult.Output);
+            }
+        }
+
+        return MutationOutcome.Ok("已删除用户，用户目录已保留", oResult.Output);
     }
 
     private async Task<MutationOutcome> CreateWindowsGroupAsync(GroupMutationRequest oRequest, CancellationToken oCancellationToken)

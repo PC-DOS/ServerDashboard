@@ -42,6 +42,7 @@ public sealed class FilePermissionRequest
 public sealed class FileDeleteRequest
 {
     public string Path { get; set; } = string.Empty;
+    public bool Recursive { get; set; }
 }
 
 /// <summary>管理员文件管理：根目录浏览、上传/替换、删除、Linux 所有者与权限设置。</summary>
@@ -261,7 +262,7 @@ public sealed class FileManagerService
         }
     }
 
-    public async Task<MutationOutcome> DeleteAsync(string sPath, CancellationToken oCancellationToken)
+    public async Task<MutationOutcome> DeleteAsync(string sPath, bool bRecursive, CancellationToken oCancellationToken)
     {
         await Task.Yield();
         if (!TryNormalizeExistingPath(sPath, out string sFull, out string? sError))
@@ -269,9 +270,9 @@ public sealed class FileManagerService
             return MutationOutcome.Fail(sError ?? "路径无效");
         }
 
-        if (IsRootPath(sFull))
+        if (IsProtectedDeletionPath(sFull))
         {
-            return MutationOutcome.Fail("不能删除根目录");
+            return MutationOutcome.Fail("根目录、系统关键目录或程序目录不允许删除");
         }
 
         try
@@ -279,23 +280,22 @@ public sealed class FileManagerService
             if (Directory.Exists(sFull))
             {
                 bool bHasChildren = Directory.EnumerateFileSystemEntries(sFull).Any();
-                if (bHasChildren)
+                if (bHasChildren && !bRecursive)
                 {
-                    return MutationOutcome.Fail("目录非空，不能删除");
+                    return MutationOutcome.Fail("目录非空；请勾选递归删除");
                 }
 
-                Directory.Delete(sFull, recursive: false);
-            }
-            else if (File.Exists(sFull))
-            {
-                File.Delete(sFull);
-            }
-            else
-            {
-                return MutationOutcome.Fail("文件或目录不存在");
+                Directory.Delete(sFull, recursive: bRecursive);
+                return MutationOutcome.Ok(bHasChildren ? "已删除目录及其全部内容" : "已删除空目录");
             }
 
-            return MutationOutcome.Ok("已删除");
+            if (File.Exists(sFull))
+            {
+                File.Delete(sFull);
+                return MutationOutcome.Ok("已删除");
+            }
+
+            return MutationOutcome.Fail("文件或目录不存在");
         }
         catch (Exception oException)
         {
@@ -498,6 +498,90 @@ public sealed class FileManagerService
         {
             return false;
         }
+    }
+
+    private static bool IsProtectedDeletionPath(string sPath)
+    {
+        string sFull;
+        try
+        {
+            sFull = Path.GetFullPath(sPath);
+        }
+        catch
+        {
+            return true;
+        }
+
+        if (IsRootPath(sFull))
+        {
+            return true;
+        }
+
+        StringComparison oComparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        string sTrimmed = sFull.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        List<string> lstCritical = OperatingSystem.IsWindows()
+            ? new List<string>
+            {
+                Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                Path.Combine(Path.GetPathRoot(sFull) ?? "C:\\", "Users"),
+                Path.Combine(Path.GetPathRoot(sFull) ?? "C:\\", "Recovery"),
+                Path.Combine(Path.GetPathRoot(sFull) ?? "C:\\", "System Volume Information")
+            }
+            : new List<string>
+            {
+                "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/opt", "/proc",
+                "/root", "/run", "/sbin", "/sys", "/usr", "/var"
+            };
+
+        foreach (string sCritical in lstCritical.Where(o => !string.IsNullOrWhiteSpace(o)))
+        {
+            if (IsSameOrInside(sFull, sCritical, oComparison))
+            {
+                return true;
+            }
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            return IsSameOrInside(sFull, ServerDashboard.AppPaths.BaseDirectory, oComparison) ||
+                   IsSameOrInside(sFull, ServerDashboard.AppPaths.DataDirectory, oComparison);
+        }
+
+        // home/media/mnt/srv 本身不能删除，但其子目录允许管理员按需清理。
+        foreach (string sTopLevel in new[] { "/home", "/media", "/mnt", "/srv" })
+        {
+            string sTrimmedTop = Path.GetFullPath(sTopLevel)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (string.Equals(sTrimmed, sTrimmedTop, oComparison))
+            {
+                return true;
+            }
+        }
+
+        return IsSameOrInside(sFull, ServerDashboard.AppPaths.BaseDirectory, oComparison) ||
+               IsSameOrInside(sFull, ServerDashboard.AppPaths.DataDirectory, oComparison);
+    }
+
+    private static bool IsSameOrInside(string sPath, string sDirectory, StringComparison oComparison)
+    {
+        if (string.IsNullOrWhiteSpace(sDirectory))
+        {
+            return false;
+        }
+
+        string sRoot = Path.GetFullPath(sDirectory)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string sFull = Path.GetFullPath(sPath)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return string.Equals(sFull, sRoot, oComparison) ||
+               sFull.StartsWith(sRoot + Path.DirectorySeparatorChar, oComparison) ||
+               sFull.StartsWith(sRoot + Path.AltDirectorySeparatorChar, oComparison);
     }
 
     private async Task<Dictionary<string, LinuxAttributes>> ReadLinuxAttributesAsync(string sDirectory, CancellationToken oCancellationToken)
