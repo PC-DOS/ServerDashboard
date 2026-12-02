@@ -82,6 +82,7 @@
         taskTimer: null,
         terminalSocket: null,
         terminalConnected: false,
+        terminalCwd: '',
         terminalHistory: [],
         terminalHistoryIndex: 0,
         userManagement: null,
@@ -3764,6 +3765,18 @@
         }
     }
 
+    function updateTerminalPrompt() {
+        const prompt = $('terminalPrompt');
+        if (prompt) {
+            prompt.textContent = state.terminalCwd ? `${state.terminalCwd} $` : '$';
+            prompt.title = state.terminalCwd || '';
+        }
+    }
+
+    function terminalPromptText() {
+        return state.terminalCwd ? `${state.terminalCwd} $` : '$';
+    }
+
     function appendTerminal(text) {
         const output = $('terminalOutput');
         if (!output) {
@@ -3800,6 +3813,8 @@
         }
 
         closeTerminal();
+        state.terminalCwd = '';
+        updateTerminalPrompt();
         const output = $('terminalOutput');
         if (output && !output.textContent) {
             output.textContent = '正在连接宿主机命令行…\n';
@@ -3817,7 +3832,13 @@
             $('terminalInput')?.focus();
         });
         socket.addEventListener('message', (event) => {
-            appendTerminal(event.data);
+            const text = String(event.data || '');
+            if (text.startsWith('\x01CWD:') && text.endsWith('\x02')) {
+                state.terminalCwd = text.slice(5, -1);
+                updateTerminalPrompt();
+                return;
+            }
+            appendTerminal(text);
         });
         socket.addEventListener('error', () => {
             appendTerminal('[连接错误] 无法建立终端连接。');
@@ -3847,7 +3868,7 @@
 
         state.terminalHistory.push(command);
         state.terminalHistoryIndex = state.terminalHistory.length;
-        appendTerminal(`$ ${command}`);
+        appendTerminal(`${terminalPromptText()} ${command}`);
         state.terminalSocket.send(command + '\n');
         if (input) {
             input.value = '';

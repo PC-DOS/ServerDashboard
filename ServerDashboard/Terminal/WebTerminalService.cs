@@ -10,6 +10,9 @@ namespace ServerDashboard.Terminal;
 public sealed class WebTerminalService
 {
     private const int MaxMessageCharacters = 8192;
+    private const string CwdMarker = "__DASH_CWD__";
+    private const string CwdControlPrefix = "\u0001CWD:";
+    private const string CwdControlSuffix = "\u0002";
     private readonly AppLogger oLogger;
 
     public WebTerminalService(AppLogger oLogger)
@@ -81,8 +84,8 @@ public sealed class WebTerminalService
 
         oLogger.Info($"管理员打开网页终端，进程 PID {oProcess.Id}");
 
-        _ = PumpAsync(oProcess.StandardOutput, oSocket, oSendLock, oSessionCts.Token);
-        _ = PumpAsync(oProcess.StandardError, oSocket, oSendLock, oSessionCts.Token);
+        _ = PumpAsync(oProcess.StandardOutput, oSocket, oSendLock, oSessionCts.Token, bParseCwd: true);
+        _ = PumpAsync(oProcess.StandardError, oSocket, oSendLock, oSessionCts.Token, bParseCwd: false);
         _ = WatchAuthAsync(oContext, oSocket, oSendLock, oProcess, oSessionCts.Token);
 
         try
@@ -94,6 +97,12 @@ public sealed class WebTerminalService
                 (PrivilegeCheck.IsElevated() ? "管理员/root" : "当前用户") +
                 "\r\n输入命令后按 Enter；关闭页面或退出管理员模式会结束会话。\r\n\r\n",
                 oSessionCts.Token);
+
+            if (!oProcess.HasExited)
+            {
+                await oProcess.StandardInput.WriteAsync(GetCwdCommand());
+                await oProcess.StandardInput.FlushAsync();
+            }
 
             byte[] arrBuffer = new byte[16 * 1024];
             while (!oSessionCts.IsCancellationRequested && oSocket.State == WebSocketState.Open)
@@ -148,7 +157,9 @@ public sealed class WebTerminalService
 
                 if (!oProcess.HasExited)
                 {
-                    await oProcess.StandardInput.WriteAsync(sCommand);
+                    string sInput = sCommand.EndsWith('\n') ? sCommand : sCommand + "\n";
+                    await oProcess.StandardInput.WriteAsync(sInput);
+                    await oProcess.StandardInput.WriteAsync(GetCwdCommand());
                     await oProcess.StandardInput.FlushAsync();
                 }
             }
@@ -208,24 +219,52 @@ public sealed class WebTerminalService
         }
     }
 
+    private static string GetCwdCommand()
+    {
+        return OperatingSystem.IsWindows()
+            ? "echo " + CwdMarker + "%CD%\r\n"
+            : "printf '\\n" + CwdMarker + "%s\\n' \"$PWD\"\n";
+    }
+
     private static async Task PumpAsync(
         StreamReader oReader,
         WebSocket oSocket,
         SemaphoreSlim oSendLock,
-        CancellationToken oCancellationToken)
+        CancellationToken oCancellationToken,
+        bool bParseCwd)
     {
-        char[] arrBuffer = new char[4096];
         try
         {
             while (!oCancellationToken.IsCancellationRequested)
             {
-                int iRead = await oReader.ReadAsync(arrBuffer.AsMemory(0, arrBuffer.Length), oCancellationToken);
-                if (iRead <= 0)
+                string? sLine = await oReader.ReadLineAsync(oCancellationToken).ConfigureAwait(false);
+                if (sLine == null)
                 {
                     break;
                 }
 
-                await SendTextAsync(oSocket, oSendLock, new string(arrBuffer, 0, iRead), oCancellationToken);
+                if (bParseCwd)
+                {
+                    int iMarker = sLine.IndexOf(CwdMarker, StringComparison.Ordinal);
+                    if (iMarker >= 0)
+                    {
+                        string sBefore = sLine[..iMarker];
+                        string sCwd = sLine[(iMarker + CwdMarker.Length)..].Trim();
+                        if (!string.IsNullOrEmpty(sBefore))
+                        {
+                            await SendTextAsync(oSocket, oSendLock, sBefore + "\n", oCancellationToken);
+                        }
+
+                        await SendTextAsync(
+                            oSocket,
+                            oSendLock,
+                            CwdControlPrefix + sCwd + CwdControlSuffix,
+                            oCancellationToken);
+                        continue;
+                    }
+                }
+
+                await SendTextAsync(oSocket, oSendLock, sLine + "\n", oCancellationToken);
             }
         }
         catch (OperationCanceledException)

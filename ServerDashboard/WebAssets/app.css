@@ -2538,9 +2538,14 @@ a.btn-mini {
 }
 
 .terminal-prompt {
+    flex: 0 1 auto;
+    max-width: 55%;
+    overflow: hidden;
     color: #00B0F0;
     font-family: "Cascadia Mono", "Consolas", monospace;
     font-size: 13px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .terminal-input-row input {
