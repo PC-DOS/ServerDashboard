@@ -36,12 +36,17 @@
             "Widgets" : [
                 {
                     "Type" : "TextBlock",
-                    "Text" : "请点击“确定”按钮，查看被Fail2Ban封禁的IP地址。"
+                    "Text" : "请输入需要查看的Fail2Ban“监狱”名称。"
+                },
+                {
+                    "Type" : "TextBox",
+                    "Text" : "sshd",
+                    "ResultVar" : "sJailName"
                 }
             ],
             "IsInjectionCheckBypassed" : 0,
             "Commands" : [
-                "fail2ban-client status"
+                "fail2ban-client status {sJailName}"
             ],
             "ResultPromptType" : "RawResult"
         },

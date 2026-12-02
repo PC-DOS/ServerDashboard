@@ -23,7 +23,7 @@ public sealed class CommandRunner
 
     public Task<CommandResult> RunShellCommandAsync(string sCommand, CancellationToken oCancellationToken = default)
     {
-        return RunInternalAsync(sCommand, sCommand, null, 60, MaxCaptureCharacters, oCancellationToken);
+        return RunInternalAsync(sCommand, sCommand, null, 60, MaxCaptureCharacters, null, oCancellationToken);
     }
 
     public Task<CommandResult> RunDirectAsync(string sFileName, IReadOnlyList<string> lstArguments, CancellationToken oCancellationToken = default)
@@ -31,7 +31,19 @@ public sealed class CommandRunner
         string sDisplayCommand = lstArguments.Count == 0
             ? sFileName
             : sFileName + " " + string.Join(' ', lstArguments.Select(QuoteForDisplay));
-        return RunInternalAsync(sDisplayCommand, null, (sFileName, lstArguments), 30, MaxCaptureCharacters, oCancellationToken);
+        return RunInternalAsync(sDisplayCommand, null, (sFileName, lstArguments), 30, MaxCaptureCharacters, null, oCancellationToken);
+    }
+
+    public Task<CommandResult> RunDirectWithInputAsync(
+        string sFileName,
+        IReadOnlyList<string> lstArguments,
+        string sInput,
+        CancellationToken oCancellationToken = default)
+    {
+        string sDisplayCommand = lstArguments.Count == 0
+            ? sFileName
+            : sFileName + " " + string.Join(' ', lstArguments.Select(QuoteForDisplay));
+        return RunInternalAsync(sDisplayCommand, null, (sFileName, lstArguments), 30, MaxCaptureCharacters, sInput, oCancellationToken);
     }
 
     /// <summary>用于进程/连接/设备等可能产生较大 JSON 输出的只读采集。</summary>
@@ -44,7 +56,7 @@ public sealed class CommandRunner
         string sDisplayCommand = lstArguments.Count == 0
             ? sFileName
             : sFileName + " " + string.Join(' ', lstArguments.Select(QuoteForDisplay));
-        return RunInternalAsync(sDisplayCommand, null, (sFileName, lstArguments), 30, iMaxCaptureCharacters, oCancellationToken);
+        return RunInternalAsync(sDisplayCommand, null, (sFileName, lstArguments), 30, iMaxCaptureCharacters, null, oCancellationToken);
     }
 
     private async Task<CommandResult> RunInternalAsync(
@@ -53,13 +65,14 @@ public sealed class CommandRunner
         (string FileName, IReadOnlyList<string> Arguments)? oDirect,
         int iTimeoutSeconds,
         int iMaxCaptureCharacters,
+        string? sInput,
         CancellationToken oCancellationToken)
     {
         ProcessStartInfo oStartInfo = new()
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            RedirectStandardInput = false,
+            RedirectStandardInput = sInput != null,
             UseShellExecute = false,
             CreateNoWindow = true,
             StandardOutputEncoding = Encoding.UTF8,
@@ -114,6 +127,20 @@ public sealed class CommandRunner
                 ExitCode = 127,
                 Output = $"无法启动进程：{oException.Message}"
             };
+        }
+
+        if (sInput != null)
+        {
+            try
+            {
+                await oProcess.StandardInput.WriteAsync(sInput).ConfigureAwait(false);
+                await oProcess.StandardInput.FlushAsync().ConfigureAwait(false);
+                oProcess.StandardInput.Close();
+            }
+            catch
+            {
+                // 输入失败时由进程退出码和输出反映。
+            }
         }
 
         Task<string> oStdOutTask = ReadLimitedAsync(oProcess.StandardOutput, iMaxCaptureCharacters);

@@ -234,10 +234,10 @@ public sealed class ConfigService : IDisposable
                 oTool.Name = oTool.Name[..120];
             }
 
-            oTool.Icon = string.IsNullOrWhiteSpace(oTool.Icon) ? "Icons/settings.png" : oTool.Icon.Trim();
+            oTool.Icon = string.IsNullOrWhiteSpace(oTool.Icon) ? "Icons/controlpanel.png" : oTool.Icon.Trim();
             if (oTool.Icon.Length > 512)
             {
-                oTool.Icon = "Icons/settings.png";
+                oTool.Icon = "Icons/controlpanel.png";
             }
 
             oTool.ResultPromptType = NormalizePromptType(oTool.ResultPromptType);

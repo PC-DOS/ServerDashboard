@@ -2230,6 +2230,7 @@ code {
 
 .select-input {
     height: 34px;
+    min-width: 92px;
     padding: 0 8px;
     border: 1px solid var(--line-strong);
     background: #FFFFFF;
@@ -2400,6 +2401,105 @@ code {
     font-size: 11.5px;
 }
 
+/* ---------------------------------------------------- user/file management */
+
+.menu-toggle {
+    display: none;
+    width: 46px;
+    height: 46px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.menu-toggle span {
+    display: block;
+    width: 20px;
+    height: 2px;
+    background: #FFFFFF;
+}
+
+.nav-backdrop {
+    position: fixed;
+    inset: var(--topbar-height) 0 0;
+    z-index: 39;
+    background: rgba(0, 24, 48, 0.5);
+}
+
+.file-pathbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 14px;
+}
+
+.file-path-input {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-size: 11px;
+}
+
+.file-dir-link {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--blue);
+    font: inherit;
+    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
+}
+
+.file-dir-link:hover {
+    text-decoration: underline;
+}
+
+.summary-path {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    font-size: 13px !important;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.form-grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+}
+
+.checkbox-list {
+    max-height: 220px;
+    margin-top: 6px;
+    padding: 8px 10px;
+    overflow-y: auto;
+    border: 1px solid var(--line-strong);
+    background: #FFFFFF;
+    columns: 2;
+    column-gap: 16px;
+}
+
+.check-line-compact {
+    display: flex;
+    margin: 4px 0;
+    break-inside: avoid;
+    font-size: 11.5px;
+}
+
+.user-table td,
+.file-table td {
+    vertical-align: middle;
+}
+
 @media (max-width: 1280px) {
     .host-strip {
         grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2435,17 +2535,21 @@ code {
         height: var(--topbar-height);
     }
 
+    .menu-toggle {
+        display: flex;
+    }
+
     .brand {
         flex: 0 0 auto;
         width: auto;
-        padding: 0 16px;
+        padding: 0 12px 0 2px;
         border-right: 0;
-        gap: 10px;
+        gap: 8px;
     }
 
     .brand-title {
-        max-width: 150px;
-        font-size: 19px;
+        max-width: 130px;
+        font-size: 18px;
     }
 
     .brand-icon {
@@ -2479,37 +2583,85 @@ code {
     }
 
     .sidebar {
-        position: static;
-        flex: 0 0 auto;
-        width: 100%;
+        position: fixed;
+        top: var(--topbar-height);
+        bottom: 0;
+        left: 0;
+        z-index: 40;
+        display: flex;
+        width: min(86vw, 330px);
         height: auto;
-        flex-direction: row;
-        overflow: visible;
+        flex: 0 0 auto;
+        flex-direction: column;
+        overflow-y: auto;
+        visibility: hidden;
+        transform: translateX(-100%);
+        transition: transform 0.18s ease, visibility 0.18s ease;
+    }
+
+    .sidebar.is-open {
+        visibility: visible;
+        transform: translateX(0);
     }
 
     .nav {
-        flex: 1;
-        flex-direction: row;
-        padding: 0;
+        flex: 0 0 auto;
+        flex-direction: column;
+        padding: 10px 0 0;
     }
 
     .nav-item {
-        flex: 1;
-        padding: 12px 8px;
+        width: 100%;
+        flex: 0 0 auto;
+        padding: 13px 20px;
         font-size: 15px;
-        text-align: center;
+        text-align: left;
     }
 
     .sidebar-status {
-        display: none;
+        display: block;
+        margin-top: auto;
+    }
+
+    .workspace {
+        width: 100%;
     }
 
     .content {
         padding: 12px 14px 32px;
     }
+
+    body.nav-open {
+        overflow: hidden;
+    }
 }
 
 @media (max-width: 640px) {
+    .brand-title {
+        display: none;
+    }
+
+    .clock span {
+        font-size: 9px;
+    }
+
+    .file-pathbar {
+        flex-wrap: wrap;
+    }
+
+    .file-path-input {
+        flex: 1 1 100%;
+        order: -1;
+    }
+
+    .form-grid-2 {
+        grid-template-columns: 1fr;
+    }
+
+    .checkbox-list {
+        columns: 1;
+    }
+
     .range-bar {
         flex-wrap: wrap;
         gap: 8px;

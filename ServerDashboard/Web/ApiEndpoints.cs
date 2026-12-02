@@ -3,9 +3,11 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Microsoft.AspNetCore.Http.Features;
 using ServerDashboard.Configuration;
 using ServerDashboard.Devices;
 using ServerDashboard.Disks;
+using ServerDashboard.Files;
 using ServerDashboard.Logging;
 using ServerDashboard.Metrics;
 using ServerDashboard.Monitoring;
@@ -14,6 +16,7 @@ using ServerDashboard.Processes;
 using ServerDashboard.Security;
 using ServerDashboard.Services;
 using ServerDashboard.State;
+using ServerDashboard.Users;
 
 namespace ServerDashboard.Web;
 
@@ -22,6 +25,7 @@ public static class ApiEndpoints
 {
     private const int MaxJsonBodyBytes = 32 * 1024;
     private const int MaxStepOutputCharacters = 20 * 1024;
+    private const long MaxUploadBytes = 1024L * 1024 * 1024;
 
     public static void Map(WebApplication oApp)
     {
@@ -43,6 +47,8 @@ public static class ApiEndpoints
         NetworkConnectionService oNetworkService = oApp.Services.GetRequiredService<NetworkConnectionService>();
         FileMonitorService oFileMonitorService = oApp.Services.GetRequiredService<FileMonitorService>();
         DeviceInventoryService oDeviceService = oApp.Services.GetRequiredService<DeviceInventoryService>();
+        LocalUserService oLocalUserService = oApp.Services.GetRequiredService<LocalUserService>();
+        FileManagerService oFileManagerService = oApp.Services.GetRequiredService<FileManagerService>();
 
         MapAsset(oApp, oWebAssets, "/");
         MapAsset(oApp, oWebAssets, "/index.html");
@@ -148,7 +154,19 @@ public static class ApiEndpoints
             }
 
             string sIp = GetClientIp(oContext);
-            AdminLoginStatus eStatus = oAdminAuthService.TryLogin(sPassword, sIp, out string? sToken);
+            AdminLoginStatus eStatus = oAdminAuthService.TryLogin(sPassword, sIp, out string? sToken, out int iRetryAfterSeconds);
+            if (eStatus == AdminLoginStatus.LockedOut)
+            {
+                oContext.Response.Headers["Retry-After"] = iRetryAfterSeconds.ToString(CultureInfo.InvariantCulture);
+                int iMinutes = Math.Max(1, (int)Math.Ceiling(iRetryAfterSeconds / 60.0));
+                await WriteJsonAsync(
+                    oContext,
+                    new AdminLoginResponse { Success = false, Message = $"密码失败次数过多，请在 {iMinutes} 分钟后再试", AdminMode = false },
+                    DashboardJsonContext.Default.AdminLoginResponse,
+                    StatusCodes.Status429TooManyRequests);
+                return;
+            }
+
             if (eStatus == AdminLoginStatus.TooManyAttempts)
             {
                 oContext.Response.Headers["Retry-After"] = "60";
@@ -732,6 +750,206 @@ public static class ApiEndpoints
             await WriteJsonAsync(oContext, oResponse, DashboardJsonContext.Default.DeviceListResponse);
         });
 
+        oApp.MapGet("/api/users", async oContext =>
+        {
+            if (!await EnsureAdminAsync(oContext, oAdminAuthService, "用户管理需要管理员模式"))
+            {
+                return;
+            }
+
+            UserManagementResponse oResponse = await oLocalUserService.GetAsync(oContext.RequestAborted);
+            await WriteJsonAsync(oContext, oResponse, DashboardJsonContext.Default.UserManagementResponse);
+        });
+
+        oApp.MapPost("/api/users", async oContext =>
+        {
+            if (!await EnsureAdminAsync(oContext, oAdminAuthService, "用户管理需要管理员模式"))
+            {
+                return;
+            }
+
+            UserMutationRequest? oRequest = await ReadJsonBodyAsync(oContext, DashboardJsonContext.Default.UserMutationRequest);
+            if (oRequest == null)
+            {
+                return;
+            }
+
+            MutationOutcome oOutcome = await oLocalUserService.CreateUserAsync(oRequest, oContext.RequestAborted);
+            await WriteMutationAsync(oContext, oOutcome);
+        });
+
+        oApp.MapPut("/api/users/{name}", async oContext =>
+        {
+            if (!await EnsureAdminAsync(oContext, oAdminAuthService, "用户管理需要管理员模式"))
+            {
+                return;
+            }
+
+            UserMutationRequest? oRequest = await ReadJsonBodyAsync(oContext, DashboardJsonContext.Default.UserMutationRequest);
+            if (oRequest == null)
+            {
+                return;
+            }
+
+            string sName = oContext.Request.RouteValues["name"]?.ToString() ?? string.Empty;
+            MutationOutcome oOutcome = await oLocalUserService.UpdateUserAsync(sName, oRequest, oContext.RequestAborted);
+            await WriteMutationAsync(oContext, oOutcome);
+        });
+
+        oApp.MapDelete("/api/users/{name}", async oContext =>
+        {
+            if (!await EnsureAdminAsync(oContext, oAdminAuthService, "用户管理需要管理员模式"))
+            {
+                return;
+            }
+
+            string sName = oContext.Request.RouteValues["name"]?.ToString() ?? string.Empty;
+            MutationOutcome oOutcome = await oLocalUserService.DeleteUserAsync(sName, oContext.RequestAborted);
+            await WriteMutationAsync(oContext, oOutcome);
+        });
+
+        oApp.MapPost("/api/groups", async oContext =>
+        {
+            if (!await EnsureAdminAsync(oContext, oAdminAuthService, "用户管理需要管理员模式"))
+            {
+                return;
+            }
+
+            GroupMutationRequest? oRequest = await ReadJsonBodyAsync(oContext, DashboardJsonContext.Default.GroupMutationRequest);
+            if (oRequest == null)
+            {
+                return;
+            }
+
+            MutationOutcome oOutcome = await oLocalUserService.CreateGroupAsync(oRequest, oContext.RequestAborted);
+            await WriteMutationAsync(oContext, oOutcome);
+        });
+
+        oApp.MapPut("/api/groups/{name}", async oContext =>
+        {
+            if (!await EnsureAdminAsync(oContext, oAdminAuthService, "用户管理需要管理员模式"))
+            {
+                return;
+            }
+
+            GroupMutationRequest? oRequest = await ReadJsonBodyAsync(oContext, DashboardJsonContext.Default.GroupMutationRequest);
+            if (oRequest == null)
+            {
+                return;
+            }
+
+            string sName = oContext.Request.RouteValues["name"]?.ToString() ?? string.Empty;
+            MutationOutcome oOutcome = await oLocalUserService.UpdateGroupAsync(sName, oRequest, oContext.RequestAborted);
+            await WriteMutationAsync(oContext, oOutcome);
+        });
+
+        oApp.MapDelete("/api/groups/{name}", async oContext =>
+        {
+            if (!await EnsureAdminAsync(oContext, oAdminAuthService, "用户管理需要管理员模式"))
+            {
+                return;
+            }
+
+            string sName = oContext.Request.RouteValues["name"]?.ToString() ?? string.Empty;
+            MutationOutcome oOutcome = await oLocalUserService.DeleteGroupAsync(sName, oContext.RequestAborted);
+            await WriteMutationAsync(oContext, oOutcome);
+        });
+
+        oApp.MapGet("/api/files", async oContext =>
+        {
+            if (!await EnsureAdminAsync(oContext, oAdminAuthService, "文件管理需要管理员模式"))
+            {
+                return;
+            }
+
+            string sPath = oContext.Request.Query["path"].ToString();
+            FileListResponse oResponse = await oFileManagerService.GetAsync(sPath, oContext.RequestAborted);
+            await WriteJsonAsync(oContext, oResponse, DashboardJsonContext.Default.FileListResponse);
+        });
+
+        oApp.MapPost("/api/files/delete", async oContext =>
+        {
+            if (!await EnsureAdminAsync(oContext, oAdminAuthService, "文件管理需要管理员模式"))
+            {
+                return;
+            }
+
+            FileDeleteRequest? oRequest = await ReadJsonBodyAsync(oContext, DashboardJsonContext.Default.FileDeleteRequest);
+            if (oRequest == null)
+            {
+                return;
+            }
+
+            MutationOutcome oOutcome = await oFileManagerService.DeleteAsync(oRequest.Path, oContext.RequestAborted);
+            await WriteMutationAsync(oContext, oOutcome);
+        });
+
+        oApp.MapPost("/api/files/permissions", async oContext =>
+        {
+            if (!await EnsureAdminAsync(oContext, oAdminAuthService, "文件管理需要管理员模式"))
+            {
+                return;
+            }
+
+            FilePermissionRequest? oRequest = await ReadJsonBodyAsync(oContext, DashboardJsonContext.Default.FilePermissionRequest);
+            if (oRequest == null)
+            {
+                return;
+            }
+
+            MutationOutcome oOutcome = await oFileManagerService.SetPermissionsAsync(oRequest, oContext.RequestAborted);
+            await WriteMutationAsync(oContext, oOutcome);
+        });
+
+        oApp.MapPost("/api/files/upload", async oContext =>
+        {
+            if (!await EnsureAdminAsync(oContext, oAdminAuthService, "文件管理需要管理员模式"))
+            {
+                return;
+            }
+
+            IHttpMaxRequestBodySizeFeature? oSizeFeature = oContext.Features.Get<IHttpMaxRequestBodySizeFeature>();
+            if (oSizeFeature != null && !oSizeFeature.IsReadOnly)
+            {
+                oSizeFeature.MaxRequestBodySize = MaxUploadBytes;
+            }
+
+            if (!oContext.Request.HasFormContentType)
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, "上传请求必须为 multipart/form-data");
+                return;
+            }
+
+            IFormCollection oForm;
+            try
+            {
+                oForm = await oContext.Request.ReadFormAsync(oContext.RequestAborted);
+            }
+            catch (Exception oException)
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, "读取上传内容失败", oException.Message);
+                return;
+            }
+
+            IFormFile? oFile = oForm.Files.FirstOrDefault();
+            if (oFile == null || oFile.Length == 0)
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, "请选择要上传的文件");
+                return;
+            }
+
+            string sDirectory = oForm["path"].ToString();
+            bool bOverwrite = string.Equals(oForm["overwrite"].ToString(), "1", StringComparison.Ordinal);
+            await using Stream oStream = oFile.OpenReadStream();
+            MutationOutcome oOutcome = await oFileManagerService.UploadAsync(
+                sDirectory,
+                oFile.FileName,
+                oStream,
+                bOverwrite,
+                oContext.RequestAborted);
+            await WriteMutationAsync(oContext, oOutcome);
+        });
+
         oApp.MapGet("/api/disks/usage", async oContext =>
         {
             if (!oAdminAuthService.IsAdmin(oContext))
@@ -756,8 +974,62 @@ public static class ApiEndpoints
         });
     }
 
-    private static void MapAsset(WebApplication oApp, WebAssets oWebAssets, string sPrimaryPath)
+    private static async Task<bool> EnsureAdminAsync(HttpContext oContext, AdminAuthService oAuth, string sMessage)
     {
+        if (oAuth.IsAdmin(oContext))
+        {
+            return true;
+        }
+
+        await WriteErrorAsync(oContext, StatusCodes.Status403Forbidden, sMessage);
+        return false;
+    }
+
+    private static async Task<T?> ReadJsonBodyAsync<T>(HttpContext oContext, JsonTypeInfo<T> oTypeInfo)
+        where T : class
+    {
+        if (oContext.Request.ContentLength is > MaxJsonBodyBytes)
+        {
+            await WriteErrorAsync(oContext, StatusCodes.Status413PayloadTooLarge, "请求内容过大");
+            return null;
+        }
+
+        try
+        {
+            T? oValue = await JsonSerializer.DeserializeAsync(
+                oContext.Request.Body,
+                oTypeInfo,
+                oContext.RequestAborted);
+            if (oValue == null)
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, "请求 JSON 为空");
+            }
+
+            return oValue;
+        }
+        catch (JsonException oException)
+        {
+            await WriteErrorAsync(oContext, StatusCodes.Status400BadRequest, "请求 JSON 无效", oException.Message);
+            return null;
+        }
+    }
+
+    private static Task WriteMutationAsync(HttpContext oContext, MutationOutcome oOutcome)
+    {
+        SimpleResultDto oDto = new()
+        {
+            Success = oOutcome.Success,
+            Message = oOutcome.Message,
+            Detail = oOutcome.Detail
+        };
+        return WriteJsonAsync(
+            oContext,
+            oDto,
+            DashboardJsonContext.Default.SimpleResultDto,
+            oOutcome.Success ? StatusCodes.Status200OK : StatusCodes.Status400BadRequest);
+    }
+
+    private static void MapAsset(WebApplication oApp, WebAssets oWebAssets, string sPrimaryPath)    {
         oApp.MapGet(sPrimaryPath, async oContext =>
         {
             string sRequestPath = oContext.Request.Path.Value ?? sPrimaryPath;

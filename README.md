@@ -22,6 +22,10 @@
   - 每个卷最近一次成功枚举的容量会单独缓存；本次 `df`/枚举失败或返回 0 时沿用上次成功值，避免进度条空白。
   - 管理员模式下，Linux 已挂载卷可执行 `umount`（`/`、`/boot` 等关键挂载点会被拒绝）。
   - 管理员模式下可为每个已挂载卷打开“占用分析”，按目录/文件列出大小、文件数，并支持逐级进入；根目录每小时后台异步扫描并缓存。
+- **文件管理（管理员）**
+  - 从根目录逐级浏览文件，显示大小、修改时间、所有者、所有组和权限模式。
+  - 支持上传与同名替换、删除文件/空目录；Linux 支持修改所有者/组和权限，并可选择递归应用到子目录/文件。
+  - 单文件上传上限 1 GB，采用临时文件写入后再移动，避免留下半截文件。
 - **进程管理（管理员）**
   - 列出进程名、PID/父 PID、可执行路径、命令行、用户、CPU、内存。
   - 支持列表/进程树切换、文本过滤、多选批量结束进程。
@@ -37,10 +41,17 @@
   - 支持列表/树状两种视图，树状视图按设备父子关系展开；支持按名称、类别、总线路径过滤。
   - Linux 优先使用 `lspci`、`lsusb` 和 sysfs 产品信息生成可读名称；Windows 使用 PnP 描述和 `pnputil` 父级关系。
   - `lspci` 名称只应用到 PCI 设备本身，USB/SCSI/block 子设备读取 `device/model` 等属性，避免磁盘被显示成 USB/SATA/阵列控制器。
+- **用户管理（管理员）**
+  - 用户视图列出本机用户、隶属组、用户目录、上次登录、sudo 状态；组视图列出全部用户组及成员。
+  - 支持新增/编辑/删除用户：密码与确认密码、附属组、Linux 用户目录、Linux sudo 权限；删除用户保留用户目录。
+  - 支持新增/编辑/删除用户组：组名、组内成员；Linux 默认创建与用户名同名的组，Windows 默认加入 Users。
+  - Linux 使用 `useradd`/`usermod`/`chpasswd`/`userdel`、`groupadd`/`groupmod`/`groupdel`、`chown`/`chmod`；Windows 使用 LocalAccounts PowerShell 模块。
+- **移动端**
+  - 窄屏使用左侧滑入式汉堡菜单，导航和管理员登录框与 PC 侧栏一致，不再挤占顶部。
 - **管理员模式**
   - 左下角输入管理员密码进入；会话保存在 HttpOnly Cookie 中，默认 8 小时有效。
-  - 可隐藏仅管理员可见的运维工具；重载工具与磁盘操作需要管理员会话。
-  - 登录失败按 IP 限制为 5 次/分钟。
+  - 可隐藏仅管理员可见的运维工具；重载工具、磁盘操作、用户管理、文件管理需要管理员会话。
+  - 登录失败按 IP 限制为 5 次/分钟；同一 IP 在 15 分钟内累计失败 5 次后锁定 45 分钟。
 - **运维工具**
   - Metro 动态磁贴网格展示 `MaintenanceTools` 中定义的工具。
   - 点击磁贴弹出参数窗口，执行预定义命令序列，并按 `ResultPromptType` 展示结果。
@@ -65,6 +76,7 @@
 | 磁盘管理依赖 | util-linux（提供 `lsblk`、`mount`，Ubuntu 默认安装） |
 | 进程/网络依赖 | Windows PowerShell（系统自带）；Linux `ss`（iproute2，Ubuntu 默认安装） |
 | 设备名称可选依赖 | Linux：`lspci`（pciutils）、`lsusb`（usbutils）；缺失时回退到 sysfs 信息 |
+| 用户/文件管理依赖 | Linux：`useradd`/`usermod`/`chpasswd`/`gpasswd`（passwd/shadow）、`groupadd`（passwd）、`find`（findutils）、`lastlog`；Windows：PowerShell LocalAccounts 模块（系统自带） |
 | SMART 可选依赖 | Linux：`smartmontools`（`smartctl`）；Windows：PowerShell Storage 模块（系统自带） |
 | GPU 可选依赖 | NVIDIA 驱动自带的 `nvidia-smi`；Linux AMD 使用内核 amdgpu sysfs；`lspci`（pciutils）可选，用于完善 GPU 名称 |
 | CPU 温度 | Linux 通过 hwmon/thermal zone；Windows 通过 ACPI/WMI 尽力读取，部分服务器/虚拟机不暴露该传感器 |
@@ -330,7 +342,11 @@ fail2ban-client unban 1.2.3.4
 
 4. **访问控制**
    - 提供轻量级管理员模式：密码以明文保存在 `AdminPass.txt`；文件不存在时，启动阶段生成 8 位随机密码并写入。
-   - 管理员会话是服务端随机 Token + HttpOnly/SameSite=Strict Cookie，默认 8 小时有效；登录失败按 IP 限制为 5 次/分钟。
+   - 管理员会话是服务端随机 Token + HttpOnly/SameSite=Strict Cookie，默认 8 小时有效；登录失败按 IP 限制为 5 次/分钟；同一 IP 在 15 分钟内累计失败 5 次后锁定 45 分钟。
+  - 用户管理、文件管理、进程管理、网络连接、占用分析等接口均在服务端校验管理员会话，非管理员直接请求返回 403。
+  - 用户密码不会出现在命令行参数中：Linux 使用 `chpasswd` 标准输入，Windows 使用 PowerShell 标准输入；用户名、组名、路径和权限模式在服务端校验。
+  - 文件管理允许管理员浏览和删除任意非根路径，风险很高；用户删除不会删除用户目录，系统关键用户/组/路径会被拒绝。
+  - 上传单文件上限 1 GB，先写临时文件再原子替换；请只在受控内网使用。
    - `IsAdminOnly` 工具在非管理员模式下不会返回给前端；即使直接调用执行接口也会返回 403。
    - Linux 磁盘卸载要求管理员会话且进程为 root。
    - 管理员模式下的 Linux“高级挂载”允许输入任意绝对路径；服务端会拒绝 `/`、`/boot`、`/proc`、`/sys`、`/dev` 等关键路径，普通模式仍限制在 `/mnt/` 下。
@@ -476,6 +492,17 @@ Release/                            # 构建产物
 | DELETE | `/api/filemonitors/{id}` | 删除文件监控（管理员） |
 | GET | `/api/filemonitors/{id}` | 命中行详情 |
 | GET | `/api/devices` | 设备清单；`?refresh=1` 强制刷新 |
+| GET | `/api/users` | 本机用户与用户组列表（管理员） |
+| POST | `/api/users` | 新增用户（管理员） |
+| PUT | `/api/users/{name}` | 修改用户信息/密码/附属组（管理员） |
+| DELETE | `/api/users/{name}` | 删除用户并保留用户目录（管理员） |
+| POST | `/api/groups` | 新增用户组（管理员） |
+| PUT | `/api/groups/{name}` | 修改组名和成员（管理员） |
+| DELETE | `/api/groups/{name}` | 删除用户组（管理员） |
+| GET | `/api/files?path=C:\\` | 目录列表与所有者/权限（管理员） |
+| POST | `/api/files/upload` | multipart 上传/替换文件（管理员，字段：`path`、`overwrite`、`file`） |
+| POST | `/api/files/delete` | 删除文件或空目录（管理员），Body：`{"Path":"..."}` |
+| POST | `/api/files/permissions` | Linux 修改所有者/组/权限（管理员） |
 | GET | `/api/icon?path=Icons/lock.png` | 图标（限制在 Icons / FavIcons 目录或内嵌图标） |
 | GET | `/api/health` | 健康检查 |
 
@@ -505,11 +532,13 @@ Release/                            # 构建产物
 - 2 × NVIDIA GeForce RTX 3090（`nvidia-smi` 正常）；
 - 8 个 Windows 卷（型号通过 `IOCTL_STORAGE_QUERY_PROPERTY` 正确读取）。
 
-已验证：主页实时指标与图表、温度面板与范围切换、配置热重载、工具执行（`IsSuccess` / `RawResult` 路径）、注入拦截、429 限流、磁盘列表与磁盘详情/SMART 弹窗、图标回退、服务安装与启动（Windows）；进程列表/树/过滤/结束、网络连接、文件监控增删/命中详情、设备清单、磁盘占用分析（Windows）。
+已验证：主页实时指标与图表、温度面板与范围切换、配置热重载、工具执行（`IsSuccess` / `RawResult` 路径）、注入拦截、429 限流、磁盘列表与磁盘详情/SMART 弹窗、图标回退、服务安装与启动（Windows）；进程列表/树/过滤/结束、网络连接、文件监控增删/命中详情、设备树/搜索、磁盘占用分析（Windows）；Windows 用户/组增删改、文件管理上传/删除、管理员 5 次失败锁定和移动端汉堡菜单与管理员登录。
 
 已知限制：
 
-- 本次构建环境为 Windows，Linux 版本已成功交叉编译并生成自包含单文件，但**未在真实 Ubuntu 主机上做运行验证**。首次部署建议执行 `./start-dashboard.sh --check`，再以 `--install-deps` 安装 util-linux、pciutils、usbutils 与 smartmontools。Linux 专用代码路径包括 `/proc`、`/sys`、`lsblk`、`lspci`、`lsusb`、`ss`、`smartctl`、`mount` 与 systemd 单元。
+- 本次构建环境为 Windows，Linux 版本已成功交叉编译并生成自包含单文件，但**未在真实 Ubuntu 主机上做运行验证**。首次部署建议执行 `./start-dashboard.sh --check`，再以 `--install-deps` 安装 util-linux、pciutils、usbutils 与 smartmontools。Linux 专用代码路径包括 `/proc`、`/sys`、`lsblk`、`lspci`、`lsusb`、`ss`、`lastlog`、`useradd`/`usermod`/`chpasswd`/`gpasswd`、`chown`/`chmod`、`smartctl`、`mount` 与 systemd 单元。
+- 文件管理页面在 Windows 上不显示 Unix 所有者/权限模式（显示 `—`），也不支持 chown/chmod；删除非空目录会被拒绝。
+- 用户/文件管理是高危操作，当前只提供单一管理员密码门禁；没有细粒度角色、操作审计或 HTTPS。
 - 设备可读名称在 Linux 上依赖 `lspci`/`lsusb` 与 sysfs 产品信息；缺少 pciutils/usbutils 时会退回为 PCI/USB ID，设备树仍可显示。
 - 进程 CPU 百分比通过相邻两次采样差值计算，首次打开页面时可能显示 0 或较低值，刷新后稳定；进程/连接/设备列表均受系统权限与命令可用性影响。
 - 文件监控按行读取文本文件，最多扫描 500,000 行并保留前 500 行命中详情；超过 50 MB 的文件会标记为可能截断，不适合作为二进制文件检查工具。

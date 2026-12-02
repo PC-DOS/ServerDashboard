@@ -77,3 +77,27 @@
 -----
 
 发现一个有趣的现象，更新之后的Linux端设备管理页面，已连接的USB设备（如USB磁盘）的显示反而不正常了（显示为USB控制器），同时，似乎已连接是SATA/SCSI磁盘名称同样存在显示为SATA控制器/阵列卡名称的情况
+
+-----
+
+您好，我刚刚更新了`DefaultCfg.json`文件，给“查看被Fail2Ban封禁的IP地址”功能增加了选择Fail2Band监狱的输入框（默认的`fail2ban-client status`似乎无法显示被封禁的IP）。
+
+同时，希望在“设备管理”下方增加一个仅管理员模式下可用的“用户管理”功能，支持：
+* 可切换的用户视图和组视图，用户视图列出本机所有的用户、隶属群组、用户目录路径、上次登录时间等信息；组视图列出本机所有的用户组和隶属于该组的用户。
+* 在用户视图下，支持新增/修改用户（弹窗输入用户名、密码+确认密码（修改用户密码时，不需确认原密码）、隶属的组（对于Linux，用户默认加入与该用户名同名的组，用户只需指定额外的组；对于Windows，默认输入Users组）、用户目录位置（仅Linux）、是否允许sudo复选框（仅Linux）），支持删除用户（需保留用户目录）
+    * 我在Linux下先前使用的用户管理命令：
+        * 建立用户：`sudo useradd -d /media/dataX/newuser -m -s /bin/bash newuser`, `sudo usermod -aG users newuser`, `sudo passwd newuser`, `sudo chown -R newuser:newuser /media/dataX/newuser`, `sudo chmod -R 750 ./newuser`
+        * Sudo控制：`sudo usermod -aG sudo newuser`, `sudo usermod -rG sudo newuser`
+        * 迁移用户目录：`killall -u newuser`, `sudo usermod -d /media/dataX/newuser -m newuser`
+        * 建立组：`addgroup sharing_X`, `usermod -aG sharing_X user1`
+* 在组视图下，支持新增/修改组（组名、组内用户），支持删除组
+
+希望在“磁盘管理”下方增加一个仅管理员模式下可用的“文件管理”功能，支持从根目录开始浏览本机的文件，列出文件尺寸、修改日期、所有者、权限模式等信息。可以上传（支持替换）和删除文件，对于Linux，可以修改目录/文件的所有者（所有组）和权限（对于目录，使用复选框选择是否将权限传播给所有子目录或文件）
+
+由于新增了两个较为危险的功能，希望修改管理员认证的防爆破逻辑，在保留5次每分钟每IP的流量限制基础上，若一个客户端密码尝试失败5次，在接下来的45分钟内禁止其再尝试输入管理员密码。
+
+同时，目前手机端版本的页面无法输入管理员密码，且功能分页全部位于顶栏，希望改成类似从屏幕左侧进入/离开的汉堡菜单的模式，布局与PC端一致。
+
+-----
+
+抱歉刚刚漏了个需求，文件管理页面需要支持下载文件的功能。

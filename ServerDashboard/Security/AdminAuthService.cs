@@ -9,7 +9,8 @@ public enum AdminLoginStatus
 {
     Success,
     InvalidPassword,
-    TooManyAttempts
+    TooManyAttempts,
+    LockedOut
 }
 
 /// <summary>
@@ -23,6 +24,9 @@ public sealed class AdminAuthService
     public static readonly TimeSpan SessionLifetime = TimeSpan.FromHours(8);
 
     private const int MaxFailedAttemptsPerMinute = 5;
+    private const int LockoutFailureThreshold = 5;
+    private static readonly TimeSpan FailureWindow = TimeSpan.FromMinutes(15);
+    public static readonly TimeSpan LockoutDuration = TimeSpan.FromMinutes(45);
     private const int MaxTrackedAddresses = 4096;
     private const int MaxPasswordFileBytes = 4096;
     private const int MaxPasswordLength = 256;
@@ -84,9 +88,24 @@ public sealed class AdminAuthService
         return ValidateSession(oRequest.Cookies[CookieName]);
     }
 
-    public AdminLoginStatus TryLogin(string? sPassword, string sIpAddress, out string? sToken)
+    public AdminLoginStatus TryLogin(string? sPassword, string sIpAddress, out string? sToken, out int iRetryAfterSeconds)
     {
         sToken = null;
+        iRetryAfterSeconds = 0;
+
+        lock (oAttemptLock)
+        {
+            LoginAttemptState? oLockState = dictAttempts.TryGetValue(sIpAddress, out LoginAttemptState? oExisting)
+                ? oExisting
+                : null;
+            oLockState?.Prune();
+            if (oLockState?.LockedUntil is DateTimeOffset tsLockedUntil && tsLockedUntil > DateTimeOffset.UtcNow)
+            {
+                iRetryAfterSeconds = Math.Max(1, (int)Math.Ceiling((tsLockedUntil - DateTimeOffset.UtcNow).TotalSeconds));
+                return AdminLoginStatus.LockedOut;
+            }
+        }
+
         if (IsRateLimited(sIpAddress))
         {
             return AdminLoginStatus.TooManyAttempts;
@@ -94,8 +113,8 @@ public sealed class AdminAuthService
 
         if (string.IsNullOrEmpty(sPassword) || !VerifyPassword(sPassword))
         {
-            RecordFailure(sIpAddress);
-            return AdminLoginStatus.InvalidPassword;
+            iRetryAfterSeconds = RecordFailure(sIpAddress);
+            return iRetryAfterSeconds > 0 ? AdminLoginStatus.LockedOut : AdminLoginStatus.InvalidPassword;
         }
 
         ResetFailures(sIpAddress);
@@ -271,7 +290,7 @@ public sealed class AdminAuthService
         }
     }
 
-    private void RecordFailure(string sIpAddress)
+    private int RecordFailure(string sIpAddress)
     {
         lock (oAttemptLock)
         {
@@ -285,7 +304,17 @@ public sealed class AdminAuthService
 
             LoginAttemptState oState = dictAttempts.GetOrAdd(sIpAddress, _ => new LoginAttemptState());
             oState.Prune();
-            oState.Failures.Enqueue(DateTimeOffset.UtcNow);
+            DateTimeOffset tsNow = DateTimeOffset.UtcNow;
+            oState.Failures.Enqueue(tsNow);
+            oState.RecentFailures.Enqueue(tsNow);
+            if (oState.RecentFailures.Count >= LockoutFailureThreshold)
+            {
+                oState.LockedUntil = tsNow.Add(LockoutDuration);
+                oLogger.Warn($"IP {sIpAddress} 连续 {oState.RecentFailures.Count} 次管理员密码错误，已锁定 45 分钟");
+                return (int)Math.Ceiling(LockoutDuration.TotalSeconds);
+            }
+
+            return 0;
         }
     }
 
@@ -301,13 +330,28 @@ public sealed class AdminAuthService
     {
         private static readonly TimeSpan Window = TimeSpan.FromMinutes(1);
         public Queue<DateTimeOffset> Failures { get; } = new();
+        public Queue<DateTimeOffset> RecentFailures { get; } = new();
+        public DateTimeOffset? LockedUntil { get; set; }
 
         public void Prune()
         {
-            DateTimeOffset tsCutoff = DateTimeOffset.UtcNow - Window;
+            DateTimeOffset tsNow = DateTimeOffset.UtcNow;
+            DateTimeOffset tsCutoff = tsNow - Window;
             while (Failures.Count > 0 && Failures.Peek() < tsCutoff)
             {
                 Failures.Dequeue();
+            }
+
+            DateTimeOffset tsFailureCutoff = tsNow - FailureWindow;
+            while (RecentFailures.Count > 0 && RecentFailures.Peek() < tsFailureCutoff)
+            {
+                RecentFailures.Dequeue();
+            }
+
+            if (LockedUntil is DateTimeOffset tsLockedUntil && tsLockedUntil <= tsNow)
+            {
+                LockedUntil = null;
+                RecentFailures.Clear();
             }
         }
     }

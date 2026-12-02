@@ -3,11 +3,13 @@ using System.Text.Json.Serialization;
 using ServerDashboard.Configuration;
 using ServerDashboard.Devices;
 using ServerDashboard.Disks;
+using ServerDashboard.Files;
 using ServerDashboard.Logging;
 using ServerDashboard.Monitoring;
 using ServerDashboard.Network;
 using ServerDashboard.Processes;
 using ServerDashboard.State;
+using ServerDashboard.Users;
 
 namespace ServerDashboard.Web;
 
@@ -248,6 +250,12 @@ public sealed class HealthDto
 [JsonSerializable(typeof(FileMonitorDetailResponse))]
 [JsonSerializable(typeof(FileMonitorRequest))]
 [JsonSerializable(typeof(DeviceListResponse))]
+[JsonSerializable(typeof(UserManagementResponse))]
+[JsonSerializable(typeof(UserMutationRequest))]
+[JsonSerializable(typeof(GroupMutationRequest))]
+[JsonSerializable(typeof(FileListResponse))]
+[JsonSerializable(typeof(FilePermissionRequest))]
+[JsonSerializable(typeof(FileDeleteRequest))]
 [JsonSerializable(typeof(LogFile))]
 [JsonSerializable(typeof(PersistedHistoryFile))]
 internal partial class DashboardJsonContext : JsonSerializerContext

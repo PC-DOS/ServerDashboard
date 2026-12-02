@@ -7,10 +7,12 @@
     const PAGE_META = {
         home: { title: '主页', label: '主页' },
         disks: { title: '磁盘管理', label: '磁盘管理' },
+        fileManager: { title: '文件管理', label: '文件管理', admin: true },
         processes: { title: '进程管理', label: '进程管理', admin: true },
         network: { title: '网络连接', label: '网络连接', admin: true },
         files: { title: '文件监控', label: '文件监控' },
         devices: { title: '设备管理', label: '设备管理' },
+        userManagement: { title: '用户管理', label: '用户管理', admin: true },
         tools: { title: '运维工具', label: '运维工具' }
     };
 
@@ -63,6 +65,20 @@
         deviceInFlight: false,
         deviceMode: 'list',
         deviceFilter: '',
+        fileManager: null,
+        fileManagerPath: '',
+        fileManagerInFlight: false,
+        fileManagerActionInFlight: false,
+        fileManagerRoots: [],
+        fileUploadTarget: '',
+        filePermissionTarget: '',
+        userManagement: null,
+        userManagementInFlight: false,
+        userViewMode: 'users',
+        userFilter: '',
+        editingUserName: '',
+        editingGroupName: '',
+        mobileNavOpen: false,
         usagePath: '',
         usageRoot: '',
         usageTimer: null,
@@ -232,7 +248,9 @@
 
     async function requestJson(url, options = {}) {
         const request = { ...options, cache: 'no-store', headers: { ...(options.headers || {}) } };
-        if (options.body && !request.headers['Content-Type']) {
+        if (options.body && !(options.body instanceof FormData) && typeof options.body !== 'string' && !request.headers['Content-Type']) {
+            request.headers['Content-Type'] = 'application/json';
+        } else if (options.body && typeof options.body === 'string' && !request.headers['Content-Type']) {
             request.headers['Content-Type'] = 'application/json';
         }
 
@@ -637,6 +655,7 @@
         }
 
         state.page = target;
+        closeMobileNav();
 
         if (target !== 'processes') {
             stopProcessRefresh();
@@ -661,6 +680,8 @@
 
         if (target === 'disks') {
             fetchDisks();
+        } else if (target === 'fileManager') {
+            fetchFileManager(state.fileManagerPath);
         } else if (target === 'processes') {
             fetchProcesses();
             scheduleProcessRefresh();
@@ -678,6 +699,8 @@
             fetchFileMonitors();
         } else if (target === 'devices') {
             fetchDevices();
+        } else if (target === 'userManagement') {
+            fetchUserManagement();
         } else if (target === 'tools') {
             renderTools();
             if (state.tools.length === 0) {
@@ -697,6 +720,63 @@
         if (!window.location.hash) {
             window.history.replaceState(null, '', '#/home');
         }
+    }
+
+    /* ------------------------------------------------------------ mobile nav */
+
+    function openMobileNav() {
+        if (window.innerWidth > 900) {
+            return;
+        }
+
+        state.mobileNavOpen = true;
+        $('sidebar')?.classList.add('is-open');
+        const backdrop = $('navBackdrop');
+        if (backdrop) {
+            backdrop.hidden = false;
+        }
+        const toggle = $('menuToggle');
+        if (toggle) {
+            toggle.setAttribute('aria-expanded', 'true');
+            toggle.setAttribute('aria-label', '关闭导航菜单');
+        }
+        document.body.classList.add('nav-open');
+    }
+
+    function closeMobileNav() {
+        state.mobileNavOpen = false;
+        $('sidebar')?.classList.remove('is-open');
+        const backdrop = $('navBackdrop');
+        if (backdrop) {
+            backdrop.hidden = true;
+        }
+        const toggle = $('menuToggle');
+        if (toggle) {
+            toggle.setAttribute('aria-expanded', 'false');
+            toggle.setAttribute('aria-label', '打开导航菜单');
+        }
+        document.body.classList.remove('nav-open');
+    }
+
+    function wireMobileNav() {
+        $('menuToggle')?.addEventListener('click', () => {
+            if (state.mobileNavOpen) {
+                closeMobileNav();
+            } else {
+                openMobileNav();
+            }
+        });
+        $('navBackdrop')?.addEventListener('click', closeMobileNav);
+        window.addEventListener('resize', () => {
+            if (window.innerWidth > 900) {
+                closeMobileNav();
+            }
+        });
+        document.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape' && state.mobileNavOpen) {
+                closeMobileNav();
+            }
+        });
     }
 
     /* ------------------------------------------------------------ config */
@@ -788,6 +868,7 @@
             if (!$('usageModal').hidden) {
                 closeUsageModal();
             }
+            ['userModal', 'groupModal', 'fileUploadModal', 'filePermissionModal'].forEach((id) => closeModal(id));
         }
 
         if (bChanged && bRefresh) {
@@ -833,6 +914,7 @@
 
             if (result && result.Success) {
                 applyAdminMode(true);
+                closeMobileNav();
                 fetchOverview();
                 toast('已进入管理员模式', 'success');
             } else {
@@ -2814,6 +2896,587 @@
         return cell;
     }
 
+    /* ------------------------------------------------------------ file manager */
+
+    async function fetchFileManager(path = '') {
+        if (state.fileManagerInFlight) {
+            return;
+        }
+
+        state.fileManagerInFlight = true;
+        try {
+            const target = path || state.fileManagerPath || '';
+            const data = await requestJson(`/api/files${target ? `?path=${encodeURIComponent(target)}` : ''}`);
+            state.fileManager = data;
+            state.fileManagerPath = data.Path || target;
+            renderFileManager();
+        } catch (error) {
+            if (error.status === 403) {
+                applyAdminMode(false);
+                fetchOverview();
+            } else {
+                toast(error.message || '读取文件列表失败', 'error');
+            }
+        } finally {
+            state.fileManagerInFlight = false;
+        }
+    }
+
+    function renderFileManager() {
+        const container = $('fileManagerList');
+        if (!container) {
+            return;
+        }
+
+        const data = state.fileManager;
+        const entries = data && Array.isArray(data.Entries) ? data.Entries : [];
+        if (data) {
+            state.fileManagerPath = data.Path || state.fileManagerPath;
+            state.fileManagerRoots = data.Roots || [];
+        }
+
+        const pathInput = $('filePathInput');
+        if (pathInput) {
+            pathInput.value = state.fileManagerPath || '';
+        }
+
+        const rootsSelect = $('fileRoots');
+        if (rootsSelect) {
+            const roots = state.fileManagerRoots || [];
+            const currentRoot = roots.find((root) => String(state.fileManagerPath).startsWith(root)) || roots[0] || '';
+            rootsSelect.innerHTML = '';
+            roots.forEach((root) => {
+                const option = document.createElement('option');
+                option.value = root;
+                option.textContent = root;
+                rootsSelect.appendChild(option);
+            });
+            if (currentRoot) {
+                rootsSelect.value = currentRoot;
+            }
+        }
+
+        container.innerHTML = '';
+        if (entries.length === 0) {
+            const row = document.createElement('tr');
+            const cell = document.createElement('td');
+            cell.colSpan = 8;
+            cell.style.textAlign = 'center';
+            cell.style.color = '#7A8DA0';
+            cell.textContent = data ? '目录为空或无法访问。' : '尚未读取文件列表。';
+            row.appendChild(cell);
+            container.appendChild(row);
+        } else {
+            entries.forEach((entry) => {
+                const row = document.createElement('tr');
+                const nameCell = document.createElement('td');
+                const name = document.createElement(entry.IsDirectory ? 'button' : 'span');
+                name.textContent = entry.Name || '—';
+                if (entry.IsDirectory) {
+                    name.type = 'button';
+                    name.className = 'file-dir-link';
+                    name.addEventListener('click', () => fetchFileManager(entry.FullPath));
+                }
+                nameCell.appendChild(name);
+                const typeCell = createCell(entry.IsDirectory ? '目录' : '文件');
+                const sizeCell = createCell(entry.IsDirectory ? '—' : formatBytes(entry.SizeBytes), 'mono');
+                const modifiedCell = createCell(entry.ModifiedAt ? formatDateTime(entry.ModifiedAt) : '—');
+                const ownerCell = createCell(entry.Owner || '—');
+                const groupCell = createCell(entry.Group || '—');
+                const modeCell = createCell(entry.Mode || '—', 'mono');
+
+                const actions = document.createElement('td');
+                actions.className = 'align-right';
+                const actionBox = document.createElement('span');
+                actionBox.className = 'table-actions';
+                if (data && data.IsLinux) {
+                    const permissionButton = document.createElement('button');
+                    permissionButton.type = 'button';
+                    permissionButton.className = 'btn-mini';
+                    permissionButton.textContent = '权限';
+                    permissionButton.addEventListener('click', () => openFilePermission(entry));
+                    actionBox.appendChild(permissionButton);
+                }
+                const deleteButton = document.createElement('button');
+                deleteButton.type = 'button';
+                deleteButton.className = 'btn-mini danger';
+                deleteButton.textContent = '删除';
+                deleteButton.addEventListener('click', () => deleteFileEntry(entry));
+                actionBox.appendChild(deleteButton);
+                actions.appendChild(actionBox);
+                row.append(nameCell, typeCell, sizeCell, modifiedCell, ownerCell, groupCell, modeCell, actions);
+                container.appendChild(row);
+            });
+        }
+
+        const summary = $('fileSummary');
+        if (summary) {
+            const dirs = entries.filter((entry) => entry.IsDirectory).length;
+            const files = entries.length - dirs;
+            summary.innerHTML = `
+                <div class="summary-card"><span>当前目录</span><strong class="summary-path" title="${escapeHtml(data?.Path || '—')}">${escapeHtml(data?.Path || '—')}</strong><small>${data?.ParentPath ? '可返回上一级' : '根目录'}</small></div>
+                <div class="summary-card"><span>条目</span><strong>${entries.length}</strong><small>${dirs} 目录 / ${files} 文件</small></div>
+                <div class="summary-card"><span>所有者/权限</span><strong>${data?.IsLinux ? 'Linux' : 'Windows'}</strong><small>${data?.IsLinux ? '可修改 chown/chmod' : '仅显示文件信息'}</small></div>
+                <div class="summary-card"><span>最后刷新</span><strong>${data?.RefreshedAt ? formatTime(data.RefreshedAt) : '—'}</strong><small>最多显示 2000 项</small></div>
+            `;
+        }
+
+        const up = $('fileUp');
+        if (up) {
+            up.disabled = !data || !data.ParentPath;
+        }
+        setText('fileManagerNote', data?.Note || (data ? `当前目录：${data.Path}` : '—'));
+    }
+
+    function openFileUploadModal() {
+        if (!state.adminMode || !state.fileManagerPath) {
+            return;
+        }
+
+        state.fileUploadTarget = state.fileManagerPath;
+        $('fileUploadPath').value = state.fileUploadTarget;
+        $('fileUploadFile').value = '';
+        $('fileUploadOverwrite').checked = false;
+        openModal('fileUploadModal');
+    }
+
+    async function submitFileUpload() {
+        const fileInput = $('fileUploadFile');
+        const file = fileInput?.files?.[0];
+        if (!file) {
+            toast('请选择要上传的文件', 'warning');
+            return;
+        }
+
+        const button = $('fileUploadSubmit');
+        button.disabled = true;
+        button.textContent = '上传中…';
+        const form = new FormData();
+        form.append('path', state.fileUploadTarget || state.fileManagerPath);
+        form.append('overwrite', $('fileUploadOverwrite').checked ? '1' : '0');
+        form.append('file', file);
+        try {
+            const result = await requestJson('/api/files/upload', { method: 'POST', body: form });
+            toast(result.Message || '文件已上传', 'success');
+            closeModal('fileUploadModal');
+            fetchFileManager(state.fileManagerPath);
+        } catch (error) {
+            toast(error.message || '上传失败', 'error');
+            if (error.status === 403) {
+                applyAdminMode(false);
+                fetchOverview();
+            }
+        } finally {
+            button.disabled = false;
+            button.textContent = '上传';
+        }
+    }
+
+    function openFilePermission(entry) {
+        if (!state.adminMode || !entry) {
+            return;
+        }
+
+        state.filePermissionTarget = entry.FullPath;
+        $('filePermissionPath').textContent = entry.FullPath;
+        $('fileOwner').value = entry.Owner || '';
+        $('fileGroup').value = entry.Group || '';
+        $('fileMode').value = entry.Mode || '';
+        $('fileRecursive').checked = Boolean(entry.IsDirectory);
+        openModal('filePermissionModal');
+    }
+
+    async function submitFilePermission() {
+        if (!state.filePermissionTarget) {
+            return;
+        }
+
+        const button = $('filePermissionSubmit');
+        button.disabled = true;
+        try {
+            const result = await requestJson('/api/files/permissions', {
+                method: 'POST',
+                body: JSON.stringify({
+                    Path: state.filePermissionTarget,
+                    Owner: $('fileOwner').value.trim(),
+                    Group: $('fileGroup').value.trim(),
+                    Mode: $('fileMode').value.trim(),
+                    Recursive: $('fileRecursive').checked
+                })
+            });
+            toast(result.Message || '已更新', 'success');
+            closeModal('filePermissionModal');
+            fetchFileManager(state.fileManagerPath);
+        } catch (error) {
+            toast(error.message || '修改权限失败', 'error');
+        } finally {
+            button.disabled = false;
+        }
+    }
+
+    async function deleteFileEntry(entry) {
+        if (!entry || !window.confirm(`确定删除“${entry.Name}”吗？`)) {
+            return;
+        }
+
+        try {
+            const result = await requestJson('/api/files/delete', {
+                method: 'POST',
+                body: JSON.stringify({ Path: entry.FullPath })
+            });
+            toast(result.Message || '已删除', 'success');
+            fetchFileManager(state.fileManagerPath);
+        } catch (error) {
+            toast(error.message || '删除失败', 'error');
+        }
+    }
+
+    /* ------------------------------------------------------------ users & groups */
+
+    async function fetchUserManagement() {
+        if (state.userManagementInFlight) {
+            return;
+        }
+
+        state.userManagementInFlight = true;
+        try {
+            state.userManagement = await requestJson('/api/users');
+            renderUserManagement();
+        } catch (error) {
+            if (error.status === 403) {
+                applyAdminMode(false);
+                fetchOverview();
+            } else {
+                toast(error.message || '读取用户列表失败', 'error');
+            }
+        } finally {
+            state.userManagementInFlight = false;
+        }
+    }
+
+    function renderUserManagement() {
+        const data = state.userManagement;
+        const users = data && Array.isArray(data.Users) ? data.Users : [];
+        const groups = data && Array.isArray(data.Groups) ? data.Groups : [];
+        const filter = state.userFilter.toLowerCase();
+        const isLinux = Boolean(data && data.IsLinux);
+        const head = $('userTableHead');
+        const body = $('userList');
+        if (!head || !body) {
+            return;
+        }
+
+        const filteredUsers = users.filter((user) => {
+            if (!filter) {
+                return true;
+            }
+            return [user.Name, user.FullName, user.HomePath, ...(user.Groups || [])]
+                .some((value) => String(value ?? '').toLowerCase().includes(filter));
+        });
+        const filteredGroups = groups.filter((group) => {
+            if (!filter) {
+                return true;
+            }
+            return [group.Name, ...(group.Members || [])]
+                .some((value) => String(value ?? '').toLowerCase().includes(filter));
+        });
+
+        const createButton = $('userCreate');
+        if (createButton) {
+            createButton.textContent = state.userViewMode === 'groups' ? '新增用户组' : '新增用户';
+        }
+
+        head.innerHTML = '';
+        const headRow = document.createElement('tr');
+        const headers = state.userViewMode === 'groups'
+            ? ['组名', 'GID', '成员', '类型', '操作']
+            : ['用户名', '全名', '隶属组', '用户目录', '上次登录', 'sudo', '操作'];
+        headers.forEach((text, index) => {
+            const th = document.createElement('th');
+            th.textContent = text;
+            if (index === headers.length - 1) {
+                th.className = 'align-right';
+            }
+            headRow.appendChild(th);
+        });
+        head.appendChild(headRow);
+
+        body.innerHTML = '';
+        if (state.userViewMode === 'groups') {
+            if (filteredGroups.length === 0) {
+                addEmptyTableRow(body, 5, '没有匹配的用户组。');
+            } else {
+                filteredGroups.forEach((group) => {
+                    const row = document.createElement('tr');
+                    const nameCell = createCell(group.Name || '—');
+                    const gidCell = createCell(group.Gid || '—', 'mono');
+                    const memberCell = createCell((group.Members || []).join(', ') || '—');
+                    const typeCell = createCell(group.IsSystem ? '系统组' : '普通组');
+                    const actionCell = document.createElement('td');
+                    actionCell.className = 'align-right';
+                    const actions = document.createElement('span');
+                    actions.className = 'table-actions';
+                    if (!group.IsSystem) {
+                        const edit = document.createElement('button');
+                        edit.type = 'button';
+                        edit.className = 'btn-mini';
+                        edit.textContent = '编辑';
+                        edit.addEventListener('click', () => openGroupModal(group));
+                        actions.appendChild(edit);
+
+                        const del = document.createElement('button');
+                        del.type = 'button';
+                        del.className = 'btn-mini danger';
+                        del.textContent = '删除';
+                        del.addEventListener('click', () => deleteGroup(group));
+                        actions.appendChild(del);
+                    } else {
+                        actions.textContent = '—';
+                    }
+                    actionCell.appendChild(actions);
+                    row.append(nameCell, gidCell, memberCell, typeCell, actionCell);
+                    body.appendChild(row);
+                });
+            }
+        } else if (filteredUsers.length === 0) {
+            addEmptyTableRow(body, 7, '没有匹配的用户。');
+        } else {
+            filteredUsers.forEach((user) => {
+                const row = document.createElement('tr');
+                const nameCell = createCell(user.Name || '—');
+                const fullCell = createCell(user.FullName || '—');
+                const groupsCell = createCell((user.Groups || []).join(', ') || '—');
+                const homeCell = createCell(user.HomePath || '—', 'mono table-path');
+                const lastCell = createCell(user.LastLogin || '—');
+                const sudoCell = createCell(user.IsSudo ? '是' : '否');
+                const actionCell = document.createElement('td');
+                actionCell.className = 'align-right';
+                const actions = document.createElement('span');
+                actions.className = 'table-actions';
+                if (!user.IsSystem) {
+                    const edit = document.createElement('button');
+                    edit.type = 'button';
+                    edit.className = 'btn-mini';
+                    edit.textContent = '编辑';
+                    edit.addEventListener('click', () => openUserModal(user));
+                    actions.appendChild(edit);
+                    const del = document.createElement('button');
+                    del.type = 'button';
+                    del.className = 'btn-mini danger';
+                    del.textContent = '删除';
+                    del.addEventListener('click', () => deleteUser(user));
+                    actions.appendChild(del);
+                } else {
+                    actions.textContent = '—';
+                }
+                actionCell.appendChild(actions);
+                row.append(nameCell, fullCell, groupsCell, homeCell, lastCell, sudoCell, actionCell);
+                body.appendChild(row);
+            });
+        }
+
+        const summary = $('userSummary');
+        if (summary) {
+            const sudoCount = users.filter((user) => user.IsSudo).length;
+            summary.innerHTML = `
+                <div class="summary-card"><span>用户</span><strong>${users.length}</strong><small>本机账户</small></div>
+                <div class="summary-card"><span>用户组</span><strong>${groups.length}</strong><small>本机用户组</small></div>
+                <div class="summary-card"><span>sudo 用户</span><strong>${isLinux ? sudoCount : '—'}</strong><small>${isLinux ? (data?.SudoGroup || 'sudo') + ' 组' : 'Windows 不适用'}</small></div>
+                <div class="summary-card"><span>最后刷新</span><strong>${data?.RefreshedAt ? formatTime(data.RefreshedAt) : '—'}</strong><small>${data?.IsLinux ? 'Linux' : 'Windows'}</small></div>
+            `;
+        }
+
+        setText('userNote', data?.Note || '—');
+    }
+
+    function addEmptyTableRow(body, colSpan, text) {
+        const row = document.createElement('tr');
+        const cell = document.createElement('td');
+        cell.colSpan = colSpan;
+        cell.style.textAlign = 'center';
+        cell.style.color = '#7A8DA0';
+        cell.textContent = text;
+        row.appendChild(cell);
+        body.appendChild(row);
+    }
+
+    function openUserModal(user = null) {
+        if (!state.adminMode) {
+            return;
+        }
+
+        const data = state.userManagement;
+        const isLinux = Boolean(data && data.IsLinux);
+        state.editingUserName = user?.Name || '';
+        setText('userModalTitle', user ? `编辑用户：${user.Name}` : '新增用户');
+        $('userName').value = user?.Name || '';
+        $('userName').readOnly = Boolean(user);
+        $('userPassword').value = '';
+        $('userPasswordConfirm').value = '';
+        $('userHome').value = user?.HomePath || '';
+        $('userHomeField').hidden = !isLinux;
+        $('userSudoField').hidden = !isLinux;
+        $('userAllowSudo').checked = Boolean(user?.IsSudo);
+        $('userHome').placeholder = isLinux ? '/home/username 或 /media/dataX/newuser' : '';
+
+        const selected = new Set((user?.Groups || []).map((group) => String(group)));
+        if (!user && !isLinux) {
+            selected.add('Users');
+        }
+        const list = $('userGroupsList');
+        list.innerHTML = '';
+        (data?.Groups || []).forEach((group) => {
+            const label = document.createElement('label');
+            label.className = 'check-line check-line-compact';
+            const checkbox = document.createElement('input');
+            checkbox.type = 'checkbox';
+            checkbox.value = group.Name;
+            checkbox.checked = selected.has(group.Name);
+            if (isLinux && group.Name === state.editingUserName) {
+                checkbox.checked = true;
+                checkbox.disabled = true;
+            }
+            label.append(checkbox, document.createTextNode(group.Name));
+            list.appendChild(label);
+        });
+
+        openModal('userModal');
+    }
+
+    async function submitUserModal() {
+        const userName = $('userName').value.trim();
+        const isEdit = Boolean(state.editingUserName);
+        const isLinux = Boolean(state.userManagement?.IsLinux);
+        const groups = $$('#userGroupsList input[type="checkbox"]')
+            .filter((checkbox) => checkbox.checked)
+            .map((checkbox) => checkbox.value);
+        const body = {
+            UserName: userName,
+            Password: $('userPassword').value,
+            ConfirmPassword: $('userPasswordConfirm').value,
+            Groups: groups,
+            HomePath: isLinux ? $('userHome').value.trim() : '',
+            AllowSudo: isLinux && $('userAllowSudo').checked
+        };
+
+        if (!userName) {
+            toast('请输入用户名', 'warning');
+            return;
+        }
+
+        if (!isEdit && !body.Password) {
+            toast('请输入密码', 'warning');
+            return;
+        }
+
+        if (body.Password && body.Password !== body.ConfirmPassword) {
+            toast('两次输入的密码不一致', 'warning');
+            return;
+        }
+
+        const button = $('userModalSubmit');
+        button.disabled = true;
+        try {
+            const url = isEdit ? `/api/users/${encodeURIComponent(state.editingUserName)}` : '/api/users';
+            const result = await requestJson(url, {
+                method: isEdit ? 'PUT' : 'POST',
+                body: JSON.stringify(body)
+            });
+            toast(result.Message || '保存成功', 'success');
+            closeModal('userModal');
+            fetchUserManagement();
+        } catch (error) {
+            toast(error.message || '保存用户失败', 'error');
+        } finally {
+            button.disabled = false;
+        }
+    }
+
+    function openGroupModal(group = null) {
+        if (!state.adminMode) {
+            return;
+        }
+
+        state.editingGroupName = group?.Name || '';
+        setText('groupModalTitle', group ? `编辑用户组：${group.Name}` : '新增用户组');
+        $('groupName').value = group?.Name || '';
+        $('groupName').readOnly = Boolean(group);
+        $('groupNewNameField').hidden = !group;
+        $('groupNewName').value = group?.Name || '';
+        const selected = new Set((group?.Members || []).map((member) => String(member)));
+        const list = $('groupMembersList');
+        list.innerHTML = '';
+        (state.userManagement?.Users || []).forEach((user) => {
+            const label = document.createElement('label');
+            label.className = 'check-line check-line-compact';
+            const checkbox = document.createElement('input');
+            checkbox.type = 'checkbox';
+            checkbox.value = user.Name;
+            checkbox.checked = selected.has(user.Name);
+            label.append(checkbox, document.createTextNode(user.Name));
+            list.appendChild(label);
+        });
+        openModal('groupModal');
+    }
+
+    async function submitGroupModal() {
+        const isEdit = Boolean(state.editingGroupName);
+        const groupName = $('groupName').value.trim();
+        const newName = isEdit ? $('groupNewName').value.trim() : groupName;
+        const members = $$('#groupMembersList input[type="checkbox"]')
+            .filter((checkbox) => checkbox.checked)
+            .map((checkbox) => checkbox.value);
+        if (!groupName) {
+            toast('请输入组名', 'warning');
+            return;
+        }
+
+        const button = $('groupModalSubmit');
+        button.disabled = true;
+        try {
+            const url = isEdit ? `/api/groups/${encodeURIComponent(state.editingGroupName)}` : '/api/groups';
+            const result = await requestJson(url, {
+                method: isEdit ? 'PUT' : 'POST',
+                body: JSON.stringify({ GroupName: groupName, NewName: newName, Members: members })
+            });
+            toast(result.Message || '保存成功', 'success');
+            closeModal('groupModal');
+            fetchUserManagement();
+        } catch (error) {
+            toast(error.message || '保存用户组失败', 'error');
+        } finally {
+            button.disabled = false;
+        }
+    }
+
+    async function deleteUser(user) {
+        if (!user || !window.confirm(`确定删除用户“${user.Name}”吗？\n用户目录不会被删除。`)) {
+            return;
+        }
+
+        try {
+            const result = await requestJson(`/api/users/${encodeURIComponent(user.Name)}`, { method: 'DELETE' });
+            toast(result.Message || '已删除用户', 'success');
+            fetchUserManagement();
+        } catch (error) {
+            toast(error.message || '删除用户失败', 'error');
+        }
+    }
+
+    async function deleteGroup(group) {
+        if (!group || !window.confirm(`确定删除用户组“${group.Name}”吗？`)) {
+            return;
+        }
+
+        try {
+            const result = await requestJson(`/api/groups/${encodeURIComponent(group.Name)}`, { method: 'DELETE' });
+            toast(result.Message || '已删除用户组', 'success');
+            fetchUserManagement();
+        } catch (error) {
+            toast(error.message || '删除用户组失败', 'error');
+        }
+    }
+
     /* ------------------------------------------------------------ tools */
 
     async function fetchTools() {
@@ -2867,7 +3530,7 @@
 
     function safeIconUrl(url) {
         const value = String(url || '');
-        return value.startsWith('/api/icon?') ? value : '/api/icon?path=Icons%2Fsettings.png';
+        return value.startsWith('/api/icon?') ? value : '/api/icon?path=Icons%2Fcontrolpanel.png';
     }
 
     function openToolModal(tool) {
@@ -3151,6 +3814,66 @@
                 renderDevices();
             });
         });
+
+        $('fileRefresh')?.addEventListener('click', () => fetchFileManager(state.fileManagerPath));
+        $('fileUp')?.addEventListener('click', () => {
+            if (state.fileManager?.ParentPath) {
+                fetchFileManager(state.fileManager.ParentPath);
+            }
+        });
+        $('fileGo')?.addEventListener('click', () => {
+            const target = $('filePathInput').value.trim();
+            if (target) {
+                fetchFileManager(target);
+            }
+        });
+        $('filePathInput')?.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                const target = event.target.value.trim();
+                if (target) {
+                    fetchFileManager(target);
+                }
+            }
+        });
+        $('fileRoots')?.addEventListener('change', (event) => {
+            if (event.target.value) {
+                fetchFileManager(event.target.value);
+            }
+        });
+        $('fileUploadOpen')?.addEventListener('click', openFileUploadModal);
+        $('fileUploadCloseX')?.addEventListener('click', () => closeModal('fileUploadModal'));
+        $('fileUploadCancel')?.addEventListener('click', () => closeModal('fileUploadModal'));
+        $('fileUploadSubmit')?.addEventListener('click', submitFileUpload);
+        $('filePermissionCloseX')?.addEventListener('click', () => closeModal('filePermissionModal'));
+        $('filePermissionCancel')?.addEventListener('click', () => closeModal('filePermissionModal'));
+        $('filePermissionSubmit')?.addEventListener('click', submitFilePermission);
+
+        $('userRefresh')?.addEventListener('click', () => fetchUserManagement());
+        $('userFilter')?.addEventListener('input', (event) => {
+            state.userFilter = event.target.value;
+            renderUserManagement();
+        });
+        $$('#userViewMode button').forEach((button) => {
+            button.addEventListener('click', () => {
+                state.userViewMode = button.dataset.mode === 'groups' ? 'groups' : 'users';
+                $$('#userViewMode button').forEach((item) => item.classList.toggle('is-active', item === button));
+                renderUserManagement();
+            });
+        });
+        $('userCreate')?.addEventListener('click', () => {
+            if (state.userViewMode === 'groups') {
+                openGroupModal();
+            } else {
+                openUserModal();
+            }
+        });
+        $('userModalCloseX')?.addEventListener('click', () => closeModal('userModal'));
+        $('userModalCancel')?.addEventListener('click', () => closeModal('userModal'));
+        $('userModalSubmit')?.addEventListener('click', submitUserModal);
+        $('groupModalCloseX')?.addEventListener('click', () => closeModal('groupModal'));
+        $('groupModalCancel')?.addEventListener('click', () => closeModal('groupModal'));
+        $('groupModalSubmit')?.addEventListener('click', submitGroupModal);
     }
 
     function wireModals() {
@@ -3308,6 +4031,7 @@
 
     function init() {
         wireNavigation();
+        wireMobileNav();
         wireModals();
         wireRangeControls();
         wireAdminControls();

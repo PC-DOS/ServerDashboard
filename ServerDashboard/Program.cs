@@ -1,11 +1,13 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Hosting.WindowsServices;
 using ServerDashboard;
 using ServerDashboard.Configuration;
 using ServerDashboard.Devices;
 using ServerDashboard.Disks;
+using ServerDashboard.Files;
 using ServerDashboard.Logging;
 using ServerDashboard.Metrics;
 using ServerDashboard.Monitoring;
@@ -14,6 +16,7 @@ using ServerDashboard.Processes;
 using ServerDashboard.Security;
 using ServerDashboard.Services;
 using ServerDashboard.State;
+using ServerDashboard.Users;
 using ServerDashboard.Web;
 
 AppPaths.Initialize();
@@ -76,6 +79,11 @@ oBuilder.Services.Configure<HostOptions>(oOptions =>
     oOptions.ShutdownTimeout = TimeSpan.FromSeconds(10);
 });
 
+oBuilder.Services.Configure<FormOptions>(oOptions =>
+{
+    oOptions.MultipartBodyLengthLimit = 1024L * 1024 * 1024;
+});
+
 oBuilder.WebHost.ConfigureKestrel(oKestrel =>
 {
     oKestrel.AddServerHeader = false;
@@ -103,6 +111,8 @@ oBuilder.Services.AddSingleton<ProcessService>();
 oBuilder.Services.AddSingleton<NetworkConnectionService>();
 oBuilder.Services.AddSingleton<FileMonitorService>();
 oBuilder.Services.AddSingleton<DeviceInventoryService>();
+oBuilder.Services.AddSingleton<LocalUserService>();
+oBuilder.Services.AddSingleton<FileManagerService>();
 oBuilder.Services.AddSingleton<IconProvider>(_ => new IconProvider(AppPaths.IconsDirectory, AppPaths.FavIconsDirectory));
 oBuilder.Services.AddSingleton<WebAssets>();
 oBuilder.Services.AddSingleton<MetricsSampler>();

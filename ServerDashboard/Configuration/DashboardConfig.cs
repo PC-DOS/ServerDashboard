@@ -18,7 +18,7 @@ public sealed class DashboardConfig
 public sealed class MaintenanceToolConfig
 {
     public string Name { get; set; } = "未命名工具";
-    public string Icon { get; set; } = "Icons/settings.png";
+    public string Icon { get; set; } = "Icons/controlpanel.png";
 
     [JsonConverter(typeof(FlexibleBoolConverter))]
     public bool IsAdminOnly { get; set; }
