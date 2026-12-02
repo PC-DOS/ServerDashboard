@@ -1550,6 +1550,12 @@ code {
     cursor: not-allowed;
 }
 
+a.btn-mini {
+    display: inline-flex;
+    align-items: center;
+    text-decoration: none;
+}
+
 .panel-footnote {
     margin: 10px 0 0;
     color: var(--muted);
@@ -2412,6 +2418,7 @@ code {
     background: transparent;
     cursor: pointer;
     flex: 0 0 auto;
+    align-self: center;
     align-items: center;
     justify-content: center;
     flex-direction: column;

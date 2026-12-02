@@ -867,6 +867,47 @@ public static class ApiEndpoints
             await WriteJsonAsync(oContext, oResponse, DashboardJsonContext.Default.FileListResponse);
         });
 
+        oApp.MapGet("/api/files/download", async oContext =>
+        {
+            if (!await EnsureAdminAsync(oContext, oAdminAuthService, "文件下载需要管理员模式"))
+            {
+                return;
+            }
+
+            string sPath = oContext.Request.Query["path"].ToString();
+            if (!oFileManagerService.TryGetDownloadFile(sPath, out string sFullPath, out string sFileName, out long lLength, out string? sError))
+            {
+                await WriteErrorAsync(oContext, StatusCodes.Status404NotFound, sError ?? "文件不存在");
+                return;
+            }
+
+            string sAsciiName = new string(sFileName
+                .Select(c => c >= 32 && c < 127 && c != '"' && c != '\\' ? c : '_')
+                .ToArray());
+            oContext.Response.StatusCode = StatusCodes.Status200OK;
+            oContext.Response.ContentType = "application/octet-stream";
+            oContext.Response.ContentLength = lLength;
+            oContext.Response.Headers.CacheControl = "no-store";
+            oContext.Response.Headers.ContentDisposition =
+                $"attachment; filename=\"{sAsciiName}\"; filename*=UTF-8''{Uri.EscapeDataString(sFileName)}";
+
+            try
+            {
+                await using FileStream oFile = new(
+                    sFullPath,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.Read,
+                    64 * 1024,
+                    useAsync: true);
+                await oFile.CopyToAsync(oContext.Response.Body, 64 * 1024, oContext.RequestAborted);
+            }
+            catch (OperationCanceledException)
+            {
+                // 客户端取消下载时无需记录为错误。
+            }
+        });
+
         oApp.MapPost("/api/files/delete", async oContext =>
         {
             if (!await EnsureAdminAsync(oContext, oAdminAuthService, "文件管理需要管理员模式"))

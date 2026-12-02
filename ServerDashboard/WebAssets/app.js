@@ -2989,6 +2989,14 @@
                 actions.className = 'align-right';
                 const actionBox = document.createElement('span');
                 actionBox.className = 'table-actions';
+                if (!entry.IsDirectory) {
+                    const download = document.createElement('a');
+                    download.className = 'btn-mini';
+                    download.textContent = '下载';
+                    download.href = `/api/files/download?path=${encodeURIComponent(entry.FullPath)}`;
+                    download.setAttribute('download', '');
+                    actionBox.appendChild(download);
+                }
                 if (data && data.IsLinux) {
                     const permissionButton = document.createElement('button');
                     permissionButton.type = 'button';

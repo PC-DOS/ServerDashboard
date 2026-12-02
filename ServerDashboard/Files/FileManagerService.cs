@@ -216,6 +216,51 @@ public sealed class FileManagerService
         }
     }
 
+    public bool TryGetDownloadFile(
+        string? sPath,
+        out string sFullPath,
+        out string sFileName,
+        out long lLength,
+        out string? sError)
+    {
+        sFullPath = string.Empty;
+        sFileName = string.Empty;
+        lLength = 0;
+        sError = null;
+
+        if (!TryNormalizeExistingPath(sPath, out string sFull, out string? sPathError))
+        {
+            sError = sPathError ?? "路径无效";
+            return false;
+        }
+
+        if (Directory.Exists(sFull))
+        {
+            sError = "不能下载目录";
+            return false;
+        }
+
+        try
+        {
+            FileInfo oInfo = new(sFull);
+            if (!oInfo.Exists)
+            {
+                sError = "文件不存在";
+                return false;
+            }
+
+            sFullPath = oInfo.FullName;
+            sFileName = oInfo.Name;
+            lLength = oInfo.Length;
+            return true;
+        }
+        catch (Exception oException)
+        {
+            sError = "读取文件失败：" + oException.Message;
+            return false;
+        }
+    }
+
     public async Task<MutationOutcome> DeleteAsync(string sPath, CancellationToken oCancellationToken)
     {
         await Task.Yield();
